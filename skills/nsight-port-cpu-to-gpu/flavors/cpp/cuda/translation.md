@@ -407,13 +407,21 @@ It defines namespace `nsight_ai_port`, whose contract is:
 | `compare_field(candidate, reference, n, tol [, weights])` | templated on the element type; `weights` is the cell volume or area on a non-uniform mesh, `nullptr` on a uniform one |
 | `report_and_gate(result, tol, label)` | prints `wmad`, `max_rel`, `n_exceed` of `n_total`, and the worst flat index; returns `true` on pass |
 
-Fill in the empty `#ifdef USE_CUDA` block in the test with the call:
+Add the two headers at file scope, after the test's other `#include`s and
+under their own guard. Both resolve through the include directories the
+Phase 4b build fragment already sets (`cuda/test` and `src/physics/cuda`):
 
 ```cpp
 #ifdef USE_CUDA
-  #include "compare_field.hpp"
-  #include "cuda/compute_kernel_cuda.hpp"   // plain C++ header
-  // ...
+#include "compare_field.hpp"
+#include "compute_kernel_cuda.hpp"   // plain C++ header
+#endif
+```
+
+Then fill in the empty `#ifdef USE_CUDA` block in `main()` with the call:
+
+```cpp
+#ifdef USE_CUDA
   // Identical inputs to both paths: `input` is passed unchanged, so the
   // reference call above must not have modified it. If it does, keep a
   // pristine copy before that call and pass the copy here.

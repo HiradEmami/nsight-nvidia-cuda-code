@@ -432,7 +432,9 @@ field into one number, and it fails in both directions:
 
 Compare the **field**, not a scalar summary of it. Global integrals are
 still worth printing as diagnostics — a conservation check is meaningful
-on its own terms — but they never gate.
+on its own terms — but they never gate. The one exception is a program
+whose only output is scalars; see
+[Scalar checks](#scalar-checks-relative-tolerance-does-not-fit-every-quantity).
 
 ### The metric: weighted mean absolute difference
 
@@ -611,6 +613,18 @@ same-signed contributions, or a difference of things that nearly cancel?*
 This is also a reason to prefer the field comparison above over any scalar.
 `compare_field` sidesteps the question entirely — it never forms the
 cancelling scalar in the first place.
+
+**A program whose only output is scalars.** Its run script has nothing
+else to gate on, so it gates on every scalar the program prints: counts
+exactly, the rest by the table above. This is the one place a reported
+integral gates, and it adds to the field gate rather than replacing it:
+each ported function's standalone test still compares its output field
+with `compare_field`. Put an integral in its row with the one-line
+judgement above. The sum of a mixed-sign field with a near-zero mean,
+such as `sum(u)` over a full wave, is a cancellation: gate it absolutely,
+at `~ eps * n * peak|u| * modest_safety_factor` for a sum of `n` terms.
+The run-script pattern is in
+[setup-guide.md](setup-guide.md#run-script-pattern).
 
 ### When cell-wise comparison is the wrong question
 

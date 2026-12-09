@@ -117,13 +117,22 @@ USE_CUDA ?= 0
 # `?=` yields to any ambient CC/CXX/NVCC left in the shell, silently
 # building with a different compiler than the one you think you are
 # testing.
+# One host compiler for both configurations (the project's own); the GPU
+# path adds nvcc for the .cu files and hands it the same one with -ccbin.
+CXX := g++
+
 ifeq ($(USE_CUDA),1)
   CONFIG    := gpu
-  CXX       := nvc++
   NVCC      := nvcc
-  CUDA_HOME := /usr/local/cuda
+  # The toolkit root is the one this nvcc reports as TOP, never a fixed path.
+  CUDA_HOME := $(abspath $(shell $(NVCC) --dryrun -c -x cu /dev/null -o /dev/null 2>&1 \
+                 | sed -n 's/^[#][$$] TOP=//p'))
+  ifeq ($(CUDA_HOME),)
+    $(error Could not locate the CUDA toolkit from $(NVCC) --dryrun)
+  endif
   CXXFLAGS  := -O2 -std=c++17 -DUSE_CUDA
-  LDLIBS    := -L$(CUDA_HOME)/lib64 -lcudart
+  # rpath: the toolkit's lib64 is not on the loader path of every host.
+  LDLIBS    := -L$(CUDA_HOME)/lib64 -Wl,-rpath,$(CUDA_HOME)/lib64 -lcudart
   # Detected on the GPU path only. A CPU build must still succeed on a host
   # where nvidia-smi is unavailable.
   GENCODE   := $(shell nvidia-smi --query-gpu=compute_cap --format=csv,noheader \
@@ -131,12 +140,11 @@ ifeq ($(USE_CUDA),1)
   ifeq ($(GENCODE),)
     $(error Could not detect compute capability; pass GENCODE=NN explicitly)
   endif
-  NVCCFLAGS := -O2 -std=c++17 \
+  NVCCFLAGS := -ccbin $(CXX) -O2 -std=c++17 \
     -gencode arch=compute_$(GENCODE),code=sm_$(GENCODE) \
     -gencode arch=compute_$(GENCODE),code=compute_$(GENCODE) -DUSE_CUDA
 else
   CONFIG    := cpu
-  CXX       := g++
   CXXFLAGS  := -O2 -std=c++17
   LDLIBS    :=
 endif

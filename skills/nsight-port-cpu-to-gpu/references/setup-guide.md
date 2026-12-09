@@ -971,6 +971,9 @@ cand, ref = ([[float(x) for x in l.split()]
               for l in open(p)] for p in sys.argv[1:3])
 flat = lambda rows: [v for r in rows for v in r]
 a, b = flat(cand), flat(ref)
+if not a or not b:
+    sys.exit(f"FAIL: extracted {len(a)} values from the run and {len(b)}"
+             " from the reference; the data-line filter matches nothing here")
 if len(a) != len(b):
     sys.exit(f"FAIL: {len(a)} values vs {len(b)} in reference")
 num = sum(abs(x - y) for x, y in zip(a, b))
@@ -983,6 +986,49 @@ PY
 
 The `|| true` on `grep` is load-bearing: see
 [Shell pitfalls under `set -e`](#shell-pitfalls-under-set--e).
+
+**When the program prints labelled scalars and no field**
+(`cells: 256  steps: 256`, `sum(u): 3.337608E-15`,
+`max |u-exact|: 1.909244E-02`), the numeric-row filter above keeps
+nothing and the gate fails. Gate on the scalars by label instead: name
+every label the gate checks with its kind and tolerance, parse each one
+from both files, and fail when any label is missing from either. Choose
+each kind and tolerance by
+[Scalar checks](verification-guide.md#scalar-checks-relative-tolerance-does-not-fit-every-quantity),
+which also covers the reported integrals such a program prints. The
+golden reference is then the pristine run's captured stdout, and this
+replaces the `grep` line and the comparison in the pattern above:
+
+```bash
+python3 - run_stdout.txt .nsight-ai-port/gold/main/output.txt <<'PY'
+import re, sys
+# label -> (kind, tolerance). "exact" for counts, "abs" for cancellation
+# quantities, "rel" for accumulated ones. Example values for n = 256 cells
+# of an O(1) field.
+CHECKS = {"cells": ("exact", 0), "steps": ("exact", 0),
+          "sum(u)": ("abs", 2.2e-16 * 256 * 100),
+          "max |u-exact|": ("abs", 2.2e-16 * 1.0 * 100)}
+def parse(path):
+    vals = {}
+    for line in open(path):
+        for label, v in re.findall(r"([^:\s][^:]*?):\s+(-?[0-9]\S*)", line):
+            vals[label] = float(v)
+    return vals
+cand, ref = (parse(p) for p in sys.argv[1:3])
+missing = [k for k in CHECKS if k not in cand or k not in ref]
+if missing:
+    sys.exit(f"FAIL: labels {missing} not found in both outputs")
+bad = []
+for k, (kind, tol) in CHECKS.items():
+    d = abs(cand[k] - ref[k])
+    lim = tol * abs(ref[k]) if kind == "rel" else tol
+    print(f"compare {k}: cand {cand[k]:.6e} ref {ref[k]:.6e}"
+          f" |diff| {d:.3e} tol {lim:.1e}")
+    if d > lim:
+        bad.append(k)
+sys.exit(f"FAIL: {bad}" if bad else 0)
+PY
+```
 
 Key rules:
 - Must exit 0 on success, non-zero on failure.

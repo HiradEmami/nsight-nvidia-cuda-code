@@ -208,34 +208,52 @@ nsys stats --report nvtx_sum --format csv \
   "$REPORT" > "$ROUND_DIR/nvtx_sum.csv"
 
 # CPU hotspots (round 0 / pre-NVTX) — report names vary by nsys version.
-# Try stats CSV reports first:
-for RPT in cpu_sampling_sum osrt_sum; do
-  nsys stats --report "$RPT" --format csv \
-    --force-export=true --force-overwrite=true \
-    "$REPORT" > "$ROUND_DIR/cpu_hotspots_raw.csv" 2>/dev/null \
-    && break
-done
+# Try the stats CSV report first. -q keeps nsys status lines out of the
+# CSV; a report counts only if it wrote data rows below its header (nsys
+# exits 0 for a missing or empty report).
+HOT="$ROUND_DIR/cpu_hotspots_raw.csv"
+nsys stats -q --report cpu_sampling_sum --format csv \
+  --force-export=true --force-overwrite=true \
+  "$REPORT" > "$HOT" 2>/dev/null || true
 
-# If CSV is empty or the report does not exist (e.g. nsys 2026.x has no
-# cpu_sampling_sum), query SAMPLING_CALLCHAINS via python3 — do not require
-# the sqlite3 CLI:
-if [ ! -s "$ROUND_DIR/cpu_hotspots_raw.csv" ]; then
+# No data rows (nsys 2025.3 and 2026.x have no cpu_sampling_sum): query
+# SAMPLING_CALLCHAINS via python3 — do not require the sqlite3 CLI:
+if [ "$(wc -l < "$HOT")" -le 1 ]; then
   nsys stats --force-export=true "$REPORT" > /dev/null
   SQLITE="${REPORT%.nsys-rep}.sqlite"
-  python3 - "$SQLITE" "$K" <<'PY' > "$ROUND_DIR/cpu_hotspots_raw.csv"
+  python3 - "$SQLITE" "$K" <<'PY' > "$HOT"
 import csv, sqlite3, sys
 
 db, k = sys.argv[1], int(sys.argv[2])
 conn = sqlite3.connect(db)
-# Leaf frames only; column names vary — inspect .schema if needed
-rows = conn.execute("""
-    SELECT symbol, SUM(samples) AS samples
-    FROM SAMPLING_CALLCHAINS
-    WHERE stackDepth = 0
-    GROUP BY symbol
-    ORDER BY samples DESC
-    LIMIT ?
-""", (k,)).fetchall()
+# Leaf frames only (stackDepth = 0). Schemas differ by nsys version; the
+# first query that runs and returns rows wins.
+QUERIES = (
+    # nsys 2025.3: one row per sampled frame, symbol is an id into StringIds
+    """SELECT s.value AS symbol, COUNT(*) AS samples
+       FROM SAMPLING_CALLCHAINS c JOIN StringIds s ON s.id = c.symbol
+       WHERE c.stackDepth = 0
+       GROUP BY c.symbol
+       ORDER BY samples DESC
+       LIMIT ?""",
+    # schemas with a per-row sample count
+    """SELECT symbol, SUM(samples) AS samples
+       FROM SAMPLING_CALLCHAINS
+       WHERE stackDepth = 0
+       GROUP BY symbol
+       ORDER BY samples DESC
+       LIMIT ?""",
+)
+rows = []
+for q in QUERIES:
+    try:
+        rows = conn.execute(q, (k,)).fetchall()
+    except sqlite3.OperationalError:
+        continue
+    if rows:
+        break
+if not rows:
+    sys.exit("no SAMPLING_CALLCHAINS rows: inspect the schema")
 w = csv.writer(sys.stdout)
 w.writerow(["symbol", "samples"])
 w.writerows(rows)
@@ -336,8 +354,11 @@ whitespace reads as real opportunity. Classing host work in the tag
 exclusion complete.
 
 **Sanity check:** if the chosen window contains **zero** kernels in a
-GPU build, that is a windowing or tagging failure — not a 0% result.
-Re-check the NVTX markers and re-profile before reporting any number.
+GPU build while the capture holds kernel records elsewhere, that is a
+windowing or tagging failure — not a 0% result. Re-check the NVTX markers
+and re-profile before reporting any number. A capture with **no** kernel
+records at all is a different state; see
+[No GPU activity in the capture](#no-gpu-activity-in-the-capture).
 
 ### Compute (python3 + SQLite)
 
@@ -418,15 +439,35 @@ if window is not None:
         union_ns += cur_e - cur_s
 
 gpu_pct = 100.0 * union_ns / window_ns if window_ns else 0.0
+
+def count(sql):
+    try:
+        return c.execute(sql).fetchone()[0]
+    except Exception:
+        return 0
+
+# Kernel records anywhere in the capture vs kernel launches in the API trace.
+n_kernels = count("SELECT COUNT(*) FROM CUPTI_ACTIVITY_KIND_KERNEL")
+n_launches = count("SELECT COUNT(*) FROM CUPTI_ACTIVITY_KIND_RUNTIME r"
+                   " JOIN StringIds s ON s.id = r.nameId"
+                   " WHERE s.value LIKE '%LaunchKernel%'")
 print(f"window_source: {'iter' if iters else 'phase:compute/fallback'}")
 print(f"iter_ranges: {len(iters)}")
+print(f"kernel_records: {n_kernels}")
+print(f"kernel_launches_api: {n_launches}")
 print(f"gpu_busy_ns: {union_ns}")
 print(f"window_ns: {window_ns}")
-print(f"gpu_active_pct: {gpu_pct:.1f}")
-print(f"whitespace_pct: {100.0 - gpu_pct:.1f}")
-if union_ns == 0:
-    print("WINDOW_SUSPECT: no kernels in the chosen window — treat this as"
-          " a tagging/windowing failure, NOT a 0% measurement.")
+if n_kernels == 0 and n_launches > 0:
+    print("gpu_active_pct: not measured")
+    print("whitespace_pct: not measured")
+    print("GPU_ACTIVITY_NOT_COLLECTED: kernels were launched but the capture"
+          " holds no kernel records; see 'No GPU activity in the capture'.")
+else:
+    print(f"gpu_active_pct: {gpu_pct:.1f}")
+    print(f"whitespace_pct: {100.0 - gpu_pct:.1f}")
+    if union_ns == 0:
+        print("WINDOW_SUSPECT: no kernels in the chosen window — treat this as"
+              " a tagging/windowing failure, NOT a 0% measurement.")
 PY
 cat "$ROUND_DIR/perf_summary.txt"
 ```
@@ -441,6 +482,39 @@ Write `gpu_active_pct` / `whitespace_pct` into the round record
 (`progress.json:rounds[]`) and feed them to the iteration report. Never
 load `.nsys-rep` into LLM context — feed only `perf_summary.txt`,
 `summary.txt`, `gaps.txt`, and trimmed CSVs.
+
+### No GPU activity in the capture
+
+Some hosts record the CUDA API trace and the NVTX ranges but no GPU
+activity at all: nsys under WSL 2 is one. Recognise it from the exports:
+
+- `perf_summary.txt` prints `GPU_ACTIVITY_NOT_COLLECTED`, with
+  `kernel_records: 0` and `kernel_launches_api` above zero;
+- `nsys stats --report cuda_gpu_kern_sum` prints `SKIPPED: … does not
+  contain CUDA kernel data`, while `--report cuda_api_sum` lists
+  `cudaLaunchKernel` calls;
+- `--report nvtx_sum` still lists the `iter:` and `phase:compute:` ranges.
+
+A tagging or windowing failure looks different: the capture holds kernel
+records, and none fall in the window, so the script prints
+`WINDOW_SUSPECT` and `kernel_records` above zero. No kernel launches in
+the API trace means the GPU path never ran; check the execution marker
+before anything else.
+
+Profiling again on the same host records the same thing, so do not
+re-profile. Instead:
+
+1. Write `"assess": {"gpu_active_pct": null, "whitespace_pct": null}`
+   into the round record, and the reason (no GPU activity recorded on
+   this host, with the `nsys` version) into `progress.json:notes`. In the
+   iteration report write "not measured" and the same reason in place of
+   both percentages.
+2. Carry the API-level evidence forward instead: export
+   `nsys stats -q --report cuda_api_sum --format csv --force-export=true
+   "$REPORT" > "$ROUND_DIR/cuda_api_sum.csv"` (call counts and total time
+   of each CUDA call, kernel launches included), and the problem wall time
+   of the CPU and GPU performance runs. Report those as the round's
+   performance result.
 
 ## Viewing Timelines (User)
 
