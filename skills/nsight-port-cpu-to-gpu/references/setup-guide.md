@@ -167,11 +167,22 @@ confirm with the user. Count source files by extension under
 `source_dir`:
 
 ```bash
-# Fortran: .f90 .F90 .f .F .f95 .F95 ;  C/C++: .cpp .cc .cxx .C .c++ .c
+# Fortran:       .f90 .F90 .f .F .for .FOR .ftn .FTN .fpp .FPP
+#                .f95 .F95 .f03 .F03 .f08 .F08
+# C/C++ sources: .cpp .cc .cxx .C .c++ .c
+# C++ headers:   .hpp .hh .hxx .h++
+# Shared header: .h  — Fortran sources `#include` these too, so count
+#                it as C/C++ only when the tree has no Fortran sources.
 ```
 
+C++ headers count toward C/C++: a header-only or template-heavy C++
+tree has few `.cpp` files and would otherwise lose to a handful of
+Fortran sources.
+
 Set `from_lang` to the dominant language (`fortran` or `cpp`) and
-confirm: "I detected this is a **{from_lang}** codebase — correct?"
+confirm with both counts, so a mixed tree is visible to the user:
+"I counted **{n_fortran}** Fortran and **{n_cpp}** C/C++ files, so I
+am treating this as a **{from_lang}** codebase — correct?"
 If the user overrides, use their value.
 
 ### Q2: GPU porting target → `to_lang`, `framework`
