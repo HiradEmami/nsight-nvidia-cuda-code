@@ -22,7 +22,10 @@ structure needed to plan a port.
 ## NVTX in C++ — header-only `nvtx3` (preferred)
 
 Modern CUDA ships the header-only **NVTX v3 C++ API**. It needs no
-extra link library — just an include — and gives RAII scoped ranges:
+extra link library and gives RAII scoped ranges. It does need the
+compiler to find `nvtx3/nvtx3.hpp`: `nvcc` searches the CUDA include
+directory itself, but `g++`, and `nvc++` on HPC SDK 25.7, do not (see
+[Finding the NVTX 3 headers](#finding-the-nvtx-3-headers)).
 
 ```cpp
 #include <nvtx3/nvtx3.hpp>
@@ -40,6 +43,42 @@ NVTX3_FUNC_RANGE();                  // range named after the function
 
 Prefer the header-only C++ API. Only fall back to the C API + explicit
 link library if `nvtx3/nvtx3.hpp` is unavailable.
+
+### Finding the NVTX 3 headers
+
+Before the first NVTX edit, check each compiler the port will use (the
+project's CPU compiler, and `nvc++` / `nvcc` for the GPU path):
+
+```bash
+for c in g++ nvc++; do
+  printf '#include <nvtx3/nvtx3.hpp>\nint main() {}\n' > /tmp/nvtx_probe.cpp
+  "$c" -fsyntax-only /tmp/nvtx_probe.cpp >/dev/null 2>&1 \
+    && echo "$c: found" || echo "$c: needs -I"
+done
+```
+
+If any prints `needs -I`, find the directory that holds
+`nvtx3/nvtx3.hpp` next to the GPU compiler's CUDA headers:
+
+```bash
+GPU_BIN=$(dirname "$(command -v nvc++ || command -v nvcc)")
+for d in "$GPU_BIN"/../../cuda/*/include "$GPU_BIN"/../include; do
+  if [ -f "$d/nvtx3/nvtx3.hpp" ]; then (cd "$d" && pwd); break; fi
+done
+```
+
+Record the printed directory once, as a static path in
+`.nsight-ai-port/env.sh`:
+
+```bash
+export NSIGHT_AI_PORT_NVTX_INC="<the printed directory>"
+```
+
+and add `-I$NSIGHT_AI_PORT_NVTX_INC` to the compile flags of both build
+paths (`$(NSIGHT_AI_PORT_NVTX_INC)` in Make,
+`$ENV{NSIGHT_AI_PORT_NVTX_INC}` in CMake), only when it is set. The
+C/C++ + OpenACC pack's build patterns already carry that line. If no
+directory prints, use the C API fallback below.
 
 ### Manual push/pop (C API fallback)
 

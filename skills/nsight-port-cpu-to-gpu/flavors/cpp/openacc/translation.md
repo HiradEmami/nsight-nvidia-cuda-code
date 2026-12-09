@@ -84,8 +84,8 @@ Key points:
   directives. A call site includes only the `.hpp`, under the guard.
 - A file in `src/dynamics/openacc/` may include a `device_utils.hpp`
   from `utils/openacc/`; put both directories on the include path.
-- Original source files are never modified, except call sites during
-  integration.
+- Original source files are never modified, except the call site and
+  its enclosing loop during integration (Phase 4e).
 
 ---
 
@@ -116,7 +116,8 @@ Confirm the target can be called from a standalone program: declared
 in a header, with external linkage. If it is `static`, a private
 method, defined in the same file as `main()` with no header, or relies
 on file-local state, the Phase 2 refactoring was not done — go back and
-do it first (see `flavors/cpp/refactoring.md`).
+do it first (see `flavors/cpp/refactoring.md`; a target in the same
+file as `main()` is its "When to Refactor" case 7).
 
 **If you discover at this point that the function cannot be tested in
 isolation, STOP and explain the blocker to the user. Do NOT substitute
@@ -283,6 +284,20 @@ if (!marker_printed) {
 }
 ```
 
+### NVTX range
+
+If the original `{function}` opens a `function:` NVTX range, open the
+same range, with the same string, in `{function}_openacc` right after
+the marker. After integration the GPU path no longer calls the
+original, and Phase 5 finds the function in the GPU profile by that
+range:
+
+```cpp
+#include <nvtx3/nvtx3.hpp>
+// ... after the marker:
+nvtx3::scoped_range fn{"function:src/physics/solver.cpp:compute_kernel"};
+```
+
 ### Memory mode (mandatory)
 
 Read `config.json:memory_mode` before adding directives and follow
@@ -291,7 +306,7 @@ the policy in patterns.md:
 | Mode | Directive style |
 |------|-----------------|
 | `managed` / `unified` | compute directives only — no data clauses, no `data` / `enter data` / `update` |
-| `separate` | every pointer shaped in a clause on the compute construct (`copyin(p[0:n])`, `copyout(...)`, `copy(...)`) |
+| `separate` | every pointer shaped in a clause on the compute construct (`copyin(p[0:n])`, `copyout(...)`, `copy(...)`); a caller's loop keeps the data resident in Phase 4e |
 
 ### Flat locals before the region
 
@@ -319,10 +334,15 @@ across the function's data flow, since a host nest between two
 offloaded ones drags the data back and forth. Leaving a nest on the
 host silently is not.
 
-Before marking the function done, write a loop-coverage note for it in
-`progress.json`: the loop nests offloaded (with line ranges), and the
-nests left on the host with the reason. The execution marker says only
-that the translated body ran; the note carries the detail.
+Before setting `phases.accelerate`, append one line for the function
+to `progress.json:notes`:
+
+```text
+loop-coverage: {file}:{function}: offloaded <file:line-line>[, ...]; host <file:line-line> (<reason>)[, ...] | host none
+```
+
+The execution marker says only that the translated body ran; the line
+carries the detail.
 
 ### No `#ifdef` in translated files
 
@@ -447,9 +467,20 @@ Then fill in the empty `#ifdef USE_OPENACC` block in `main()`:
 ```
 
 Compare **every** output the function produces — one `report_and_gate`
-call per output field, each with its own label. A function whose
-behaviour branches on an input (a sign, a flag, a mode) gets one
-comparison per branch, each with its own label.
+call per output field. A function whose behaviour branches on an input
+(a sign, a flag, a mode) gets one comparison per branch: call the
+original and the translated function once more with an input that
+takes the other branch. Labels:
+
+| Comparison | Label |
+|------------|-------|
+| the first output, default input | `{function}` |
+| another output field | `{function}:{output}` — the parameter's name |
+| another branch | `{function}:{case}` — the input that selects it, e.g. `advection_kernel:a<0` |
+| another output on another branch | `{function}:{output}:{case}` |
+
+The harness prints `VERIFICATION PASSED: <label>` per comparison;
+`VERIFICATION PASSED: {function}` is the line later phases look for.
 
 `wmad` is the gate. An outlier-only failure (`wmad` passes, `n_exceed`
 small and scattered in low-magnitude cells) may be algorithmic numerics
@@ -463,7 +494,22 @@ the reasoning in `progress.json`.
 source .nsight-ai-port/env.sh && \
   USE_OPENACC=1 bash .nsight-ai-port/build_correctness.sh
 NVCOMPILER_ACC_NOTIFY=1 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
-compute-sanitizer "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
+```
+
+Then the sanitizer run, read from its output and never from its exit
+code (it exits 0 even when it could not check anything):
+
+```bash
+compute-sanitizer "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" \
+  > "$NSIGHT_AI_PORT_BUILD_DIR/gpu/sanitizer_{function}.txt" 2>&1 || true
+S="$NSIGHT_AI_PORT_BUILD_DIR/gpu/sanitizer_{function}.txt"
+if grep -qE '^========= Error: (Failed to initialize|Device not supported)' "$S"; then
+  echo "SANITIZER NOT RUN"
+elif grep -q '^========= ERROR SUMMARY: 0 errors' "$S"; then
+  echo "SANITIZER PASSED"
+else
+  echo "SANITIZER FOUND ERRORS"
+fi
 ```
 
 The first run must print the `NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}`
@@ -474,11 +520,16 @@ never called — a build-wiring bug (usually the test built without
 `-DUSE_OPENACC`, or the translated `.cpp` missing from the GPU source
 list), not a numerical one. Fix the wiring before touching the math.
 
-The sanitizer run must end with `ERROR SUMMARY: 0 errors`. If
-`compute-sanitizer` is not installed, or it stops with its own error
-before running the program (for example `Failed to initialize WDDM
-debugger interface` under WSL), record its output in
-`progress.json:notes` and rely on the first run.
+The check prints one verdict:
+
+- `SANITIZER PASSED`: the tool attached and found no error.
+- `SANITIZER FOUND ERRORS`: memory errors; the file lists them. Fix
+  them before going on.
+- `SANITIZER NOT RUN`: the tool could not attach to the GPU. It still
+  runs the program, unchecked, and its closing `ERROR SUMMARY` counts
+  its own start-up errors, not memory errors. Append `sanitizer: not
+  run: <its first "Error:" line>` to `progress.json:notes` and rely on
+  the first run. Do the same when `compute-sanitizer` is not installed.
 
 If numerical differences exceed tolerance:
   - Check index flattening (row-major; a transpose shows up as large,
@@ -535,10 +586,35 @@ the guarded call site needs no further build change. Confirm with the
 checks in
 [Verify the build did what you asked](build-integration.md#verify-the-build-did-what-you-asked).
 
-In `separate` mode, each call still copies its arrays in and out. When
-the call sits inside a loop, hoist residency to the caller as a
-separate, separately verified step after this phase passes:
-[hoisting](patterns.md#separate--hoisting-residency-to-the-caller).
+### Calls inside a loop (required before `phases.integrate`)
+
+If the call site sits inside a loop:
+
+1. Finish the plain call-site swap first: the dual-path verification
+   and the commit below, without the `progress.json` update.
+2. Apply [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device)
+   to that loop.
+3. Run the dual-path verification again, then the transfer check on the
+   GPU program:
+   ```bash
+   source .nsight-ai-port/env.sh
+   NVCOMPILER_ACC_NOTIFY=2 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/myproj" 2>&1 | grep -cE 'upload|download'
+   ```
+   with the project's program and arguments, as `run_correctness.sh`
+   runs it, in place of `myproj`. `managed` / `unified`: `0`.
+   `separate`: a count that does not grow with the iteration count;
+   run it again on a shorter case to confirm, when the program has one.
+4. Commit the caller and the port state:
+   ```bash
+   git add -- src/physics/solver.cpp .nsight-ai-port
+   git commit -m "integrate: keep compute_kernel data on the device across its loop"
+   ```
+   naming the caller's file in place of `src/physics/solver.cpp`.
+5. Then the `progress.json` update below, with this commit's SHA.
+
+When patterns.md's platform check or its step 4 defers the loop, the
+`residency-deferred:` line in `progress.json:notes` replaces steps 2 to
+4, and the function still completes. A call site outside any loop skips this section.
 
 ### Dual-path verification
 
@@ -559,9 +635,12 @@ source .nsight-ai-port/env.sh && \
 source .nsight-ai-port/env.sh && \
   USE_OPENACC=1 bash .nsight-ai-port/run_correctness.sh
 
-# 5. Standalone test (sanitized; see Phase 4d when it cannot start)
-compute-sanitizer "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
+# 5. Standalone test
+"$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
 ```
+
+Then the sanitizer check of Phase 4d, unless `progress.json:notes`
+already records `sanitizer: not run` for this machine.
 
 Step 4: check stdout for `NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}`.
 If it is missing, the GPU path did not execute: `-DUSE_OPENACC` did not
@@ -577,6 +656,10 @@ git commit -m "integrate: compute_kernel with OpenACC dispatch"
 
 Name the file you edited at the call site in place of
 `src/physics/solver.cpp`.
+
+If the call site sits inside a loop, continue with step 2 of
+[Calls inside a loop](#calls-inside-a-loop-required-before-phasesintegrate)
+now; update `progress.json` after its commit.
 
 Update `progress.json`:
 - Set function's `phases.integrate: true`

@@ -190,6 +190,11 @@ lines:
 NVCOMPILER_ACC_NOTIFY=2 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
 ```
 
+That holds while the host leaves the data alone between calls, and
+only on a platform with concurrent managed access; see
+[Calls inside a loop](#calls-inside-a-loop--keep-the-data-on-the-device)
+for both.
+
 Lint each translated file after Phase 4c when `memory_mode` is not
 `separate` (no output means clean):
 
@@ -248,51 +253,109 @@ the rest of `p` with uninitialised device memory:
 for (int i = 2; i < 6; ++i) p[i] = 7.0;
 ```
 
-### `separate` — hoisting residency to the caller
+### Calls inside a loop — keep the data on the device
 
-Per-call clauses transfer every array on every call. When the
-function is called inside a loop, keep the arrays on the device across
-the loop with one data region in the **caller**, around the loop,
-guarded like the call site. The translated functions keep their own
-clauses unchanged; inside the caller's region those find the data
-present and move nothing.
+This is the pack's rule for the setup guide's "hoisted to the widest
+stable scope" (Q8) in a C/C++ caller. Phase 4e runs it when the call to
+`{function}_openacc` sits inside a loop (a timestep, an iteration).
+
+First, in `managed` or `unified` mode only, check the platform:
+
+```bash
+nvaccelinfo | grep 'Concurrent Managed Memory'
+```
+
+`No` (the WSL 2 test machine reports it) means the host and the GPU
+cannot use managed memory at the same time, and every compute region
+pays a fixed cost whatever the host touches: on the test machine about
+4 ms per region at any array size, so the
+fixture took 130 s on 32768 steps against 3 s on the CPU, and the
+device copy below doubled the regions and the time. There, skip the
+steps below, write the deferral line (see Rules) with the reason
+`managed memory without concurrent access`, and tell the user at the
+continue gate that `separate` removes the cost
+([Changing the memory mode](build-integration.md#changing-the-memory-mode)).
+
+Otherwise (`separate`, or `Yes`), work in the **caller**, on the GPU
+branch of the call-site guard:
+
+1. **List the host statements inside the loop that touch an array the
+   GPU call reads or writes** (assignment, copy, `std::swap` of the
+   data, a host loop, I/O, a host library call). In `separate` mode each
+   one forces a transfer; in `managed` mode each one migrates the
+   array's pages to the host and back. Both happen on every iteration.
+2. **Move each such statement to the device**: write it as a
+   `parallel loop` over raw pointers taken before the loop. A container
+   assignment such as `u = u_new` becomes an element copy:
+   ```cpp
+   #pragma acc parallel loop                 // managed / unified
+   for (int i = 0; i < n; ++i) u_p[i] = un_p[i];
+   ```
+   In `separate` mode the same loop names its arrays
+   `present(u_p[0:n], un_p[0:n])`.
+3. **`separate` only: open one data region around the loop**, with
+   every array the loop's GPU code touches, shaped:
+   `copy` for an array the host reads after the loop, `copyin` for one
+   only read inside it, `create` for one written inside the loop before
+   it is read and not read after it. When unsure, `copy`. The translated
+   function keeps its own clauses; inside the region they find the data
+   present and move nothing.
+4. **A statement that cannot run on the device** (I/O, a host library,
+   a diagnostic every N steps) stays on the host. In `separate` mode
+   bracket it with `#pragma acc update self(...)` before and, if it
+   writes, `#pragma acc update device(...)` after, executed only on the
+   iterations that run it. In `managed` mode add nothing. If such a
+   statement runs on **every** iteration, the data cannot stay on the
+   device: leave the loop as it is and record the deferral (below).
+
+The fixture shape, `separate`, with the CPU branch kept as written:
 
 ```cpp
   double* u_p = u.data();
-  double* w_p = w.data();
+  double* un_p = u_new.data();
 #ifdef USE_OPENACC
-#pragma acc data copy(u_p[0:n]) create(w_p[0:n])
+#pragma acc data copy(u_p[0:n]) create(un_p[0:n])
 #endif
   {
-    for (int step = 0; step < nsteps; ++step) {
+    while (t < t_final) {
+      if (t + dt > t_final) dt = t_final - t;
 #ifdef USE_OPENACC
-      step_a_openacc(u_p, w_p, n);   // its copyin/copyout: already present
-      step_b_openacc(w_p, u_p, n);
+      advection_kernel_openacc(u_p, un_p, n, dt, dx, a);
+#pragma acc parallel loop present(u_p[0:n], un_p[0:n])
+      for (int i = 0; i < n; ++i) u_p[i] = un_p[i];
 #else
-      step_a(u_p, w_p, n);
-      step_b(w_p, u_p, n);
+      advection_kernel(u.data(), u_new.data(), n, dt, dx, a);
+      u = u_new;
 #endif
-      if (step % 100 == 0) {
-#ifdef USE_OPENACC
-#pragma acc update self(u_p[0:n])    // device -> host before the host reads
-#endif
-        report(u_p, n);
-      }
+      t = t + dt;
+      nsteps = nsteps + 1;
     }
   }
 ```
 
-Inside the region the host copy is stale. Every host statement there
-that reads an array the device wrote needs `#pragma acc update
-self(...)` before it; every host write the device later reads needs
-`#pragma acc update device(...)` after it. A host statement that
-reallocates a container (`resize`, `push_back`, assigning a vector of
-another size) invalidates the pointers the region mapped: keep those
-outside the region.
+`managed` / `unified` with concurrent managed access: the same code
+without the `#pragma acc data` line and without the `present(...)`
+clause. That variant was built and verified for correctness on the test
+machine, which lacks concurrent managed access; its speed-up there was
+not measurable.
 
-Hoist only after the per-call version has passed dual-path
-verification, and verify again after hoisting: a missing `update`
-gives wrong answers, not a build error.
+Rules:
+- Take the raw pointers before the region and use only them inside it.
+  A statement that reallocates a container (`resize`, `push_back`,
+  assigning a vector of another size) invalidates them: it stays
+  outside the region.
+- Inside a `separate` data region the host copy is stale until the
+  region ends or an `update self` runs.
+- Check the result with the transfer notifier on the program:
+  `NVCOMPILER_ACC_NOTIFY=2` must print a number of `upload` / `download`
+  lines that does not grow with the iteration count (`separate`), or
+  none (`managed`).
+- **Deferral.** When the platform check or step 4 leaves the data
+  unable to stay on the device, append one line to
+  `progress.json:notes`:
+  `residency-deferred: {file}:{function}: <host statement, file:line, or "all calls">: <reason>`.
+  That line is the next round's planning input: a Phase 2 refactor of
+  the caller, or a change of memory mode.
 
 ## Reductions
 

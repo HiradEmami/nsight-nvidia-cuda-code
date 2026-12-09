@@ -47,6 +47,19 @@ with code that cannot run on a GPU or cannot be tested in isolation:
    orchestrator; the kernel/wrapper receives raw `.data()` pointers.
    See "Decoupled GPU Entry Point" below.
 
+7. **Target defined next to `main()`.** The target is defined in the
+   same `.cpp` as `main()`, with no header, so a standalone test cannot
+   link it without a second `main()`. Leave the target, and the
+   helpers it calls, in their file; that keeps the plan's `file` and the
+   `function:{file}:{function}` NVTX range valid. Then:
+   - Move `main()`, and anything only `main()` uses, into a new
+     `{parent}/main.cpp` (`{parent}/{source}_main.cpp` if `main.cpp`
+     exists).
+   - Create `{parent}/{source}.hpp` (`#pragma once`) declaring the
+     target and every function of `{source}.cpp` that `main()` or a
+     test calls; include it from both `.cpp` files.
+   - Add the new `.cpp` to the build next to the original.
+
 ## Refactoring Rules
 
 **DO:**
@@ -94,6 +107,8 @@ For each task in `porting_plan.json["refactor_tasks"]`:
      caller remains in `functions[]`.
    - **Callability/class extraction** (case 5): add extracted free
      functions to `functions[]` if they are GPU targets.
+   - **Target next to `main()`** (case 7): nothing changes in the plan;
+     the target keeps its `file`.
    - **Decoupling extraction** (case 6): add the flat-argument GPU
      entry point to `functions[]`. The rich-type wrapper is NOT a
      translation target — it dispatches at the call site during

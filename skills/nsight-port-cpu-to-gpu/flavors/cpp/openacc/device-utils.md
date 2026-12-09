@@ -36,7 +36,8 @@ This phase needs the first `USE_OPENACC=1` build. If
 `.nsight-ai-port/build_notes.txt` has no `GPU_FLAGS` line yet, wire the
 GPU path now: follow [build-integration.md](build-integration.md) from
 "Build Notes to Capture" through "Correctness and performance scripts",
-and commit that change on its own once the CPU build and run pass.
+with `ACC_SRCS` and `TESTS` empty, and commit that change on its own once
+the CPU build and run pass. Step 5 adds this phase's test.
 
 ## Step 3: Write `{parent}/openacc/device_utils.hpp`
 

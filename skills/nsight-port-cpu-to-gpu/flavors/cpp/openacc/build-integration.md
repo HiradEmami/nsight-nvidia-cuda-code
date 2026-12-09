@@ -24,8 +24,8 @@ each with the same two commands.
    compiles every project source (originals, translated files, tests)
    and drives the link. `-gpu=mem:managed` places only allocations made
    in code `nvc++` compiled in managed memory, and the OpenACC runtime is
-   linked only by an `nvc++ -acc=gpu` link. C sources use `nvc` with the
-   same flags.
+   linked only by an `nvc++ -acc=gpu` link. C sources are compiled by
+   `nvc` with the same flags; the patterns below wire both languages.
 4. **Scope accelerator flags** — `-acc=gpu`, `-gpu=...` and
    `-DUSE_OPENACC` reach project sources only, never vendored or
    third-party code. `nvc++` objects link with `g++`-built libraries
@@ -46,6 +46,7 @@ Record in `.nsight-ai-port/build_notes.txt` before editing the build:
 INCLUDE_GUARD: USE_OPENACC (or config.json:include_guard)
 NVCXX: <command -v nvc++>, version=<first line of nvc++ --version>
 CPU_CXX: <the project's compiler and flags, unchanged on the CPU path>
+CPU_CC: <the project's C compiler and flags, or "no C sources">
 CXX_STD: c++17
 GPU_CC: <compute_cap from nvidia-smi, dot removed, e.g. 12.0 -> 120>
 MEMORY_MODE: <config.json:memory_mode> -> -gpu=cc<GPU_CC>,mem:<mode>
@@ -54,6 +55,7 @@ BUILD_SYSTEM: make | cmake; how sources, tests and externals are listed
 AMBIENT_CC / AMBIENT_CXX: <values inherited from the shell, or "unset">
 BUILD_TREES: $NSIGHT_AI_PORT_BUILD_DIR/cpu, $NSIGHT_AI_PORT_BUILD_DIR/gpu
 RUN_BINARY: $NSIGHT_AI_PORT_BUILD_DIR/<cpu|gpu>/<program>
+NVTX_INC: <$NSIGHT_AI_PORT_NVTX_INC from env.sh, or "not needed"; see NVTX below>
 ```
 
 Detect the compute capability; never hardcode it:
@@ -86,8 +88,9 @@ endif
 
 ifeq ($(USE_OPENACC),1)
   CONFIG   := gpu
-  # nvc++ compiles every project source and drives the link on the GPU path.
+  # nvc++ / nvc compile every project source; nvc++ drives the link.
   CXX      := nvc++
+  CC       := nvc
   # Detected on the GPU path only. A CPU build must still succeed on a host
   # where nvidia-smi is unavailable.
   GPU_CC   := $(shell nvidia-smi --query-gpu=compute_cap --format=csv,noheader \
@@ -97,31 +100,40 @@ ifeq ($(USE_OPENACC),1)
   endif
   ACCFLAGS := -acc=gpu -gpu=cc$(GPU_CC),mem:$(MEMORY_MODE)
   CXXFLAGS := -O2 -std=c++17 $(ACCFLAGS) -Minfo=accel -DUSE_OPENACC
+  CFLAGS   := -O2 $(ACCFLAGS) -Minfo=accel -DUSE_OPENACC
   LDFLAGS  := $(ACCFLAGS)
 else
   CONFIG   := cpu
-  # The project's own compiler and flags, unchanged.
+  # The project's own compilers and flags, unchanged.
   CXX      := g++
+  CC       := gcc
   CXXFLAGS := -O2 -std=c++17
+  CFLAGS   := -O2
   LDFLAGS  :=
 endif
 
 OBJDIR := $(BUILD_ROOT)/$(CONFIG)/obj
 BINDIR := $(BUILD_ROOT)/$(CONFIG)
 
-# Every project source except the one holding main().
+# Every project source (.cpp or .c) except the one holding main().
 SRCS     := src/physics/solver.cpp
 # GPU path only: one entry per {parent}/openacc/{function}_openacc.cpp.
 ACC_SRCS := src/physics/openacc/compute_kernel_openacc.cpp
 # Every directory a source or a test includes from by file name.
 INCLUDES := -Isrc/physics -Isrc/physics/openacc -Iopenacc/test
-# Any header change rebuilds every object.
-HDRS     := $(wildcard src/*/*.hpp src/*/openacc/*.hpp openacc/test/*.hpp)
+# NVTX 3 headers, when the compilers do not find them (see NVTX below).
+ifneq ($(NSIGHT_AI_PORT_NVTX_INC),)
+  INCLUDES += -I$(NSIGHT_AI_PORT_NVTX_INC)
+endif
+# Any header change rebuilds every object; so does any Makefile change,
+# which is how a new MEMORY_MODE reaches objects already built.
+HDRS     := $(wildcard src/*/*.hpp src/*/*.h src/*/openacc/*.hpp openacc/test/*.hpp) \
+            Makefile
 
 ifeq ($(USE_OPENACC),1)
   SRCS += $(ACC_SRCS)
 endif
-OBJS := $(patsubst %.cpp,$(OBJDIR)/%.o,$(SRCS))
+OBJS := $(patsubst %.c,$(OBJDIR)/%.o,$(patsubst %.cpp,$(OBJDIR)/%.o,$(SRCS)))
 
 # Standalone tests: one entry here and one link rule below per test.
 TESTS := $(BINDIR)/test_compute_kernel
@@ -139,11 +151,20 @@ $(BINDIR)/test_compute_kernel: \
 $(OBJDIR)/%.o: %.cpp $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
+
+$(OBJDIR)/%.o: %.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
 ```
 
-- Wiring the build before any function is translated (Phase 3)? Leave
-  `ACC_SRCS` empty and put only the device-utils test in `TESTS`;
-  every later function adds its own entries.
+- Wiring the build before any function or utility is translated
+  (Phase 3, or 4a)? Leave `ACC_SRCS` and `TESTS` empty: their sources do
+  not exist yet. Device-utils Step 5 and Phase 4b step 5 add the entries.
+- A project without C sources keeps the `CC` / `CFLAGS` lines and the
+  `%.c` rule; they are unused. A C source called from C++ needs
+  `extern "C"` on its declaration in the C++ code.
+- Every object depends on the Makefile (in `HDRS`), so every edit to
+  the Makefile rebuilds the configuration's tree on its next build.
 - `make` (the build script's call) builds the program **and** every
   test, in both configurations. A test built with `USE_OPENACC=0` runs
   the reference only; that build proves the guards are right.
@@ -174,19 +195,25 @@ the CPU path.
 
 ## CMake Patterns
 
-CMake fixes the compiler when a binary directory is configured, so the
-build script configures the GPU directory with `nvc++` (see
-[Correctness and performance scripts](#correctness-and-performance-scripts))
-and the CMakeLists checks it. Put this block **before** the first
+CMake fixes the compilers when a binary directory is configured, so the
+build script configures the GPU directory with `nvc++` and `nvc` and
+passes `config.json:memory_mode` on every configure (see
+[Correctness and performance scripts](#correctness-and-performance-scripts));
+the CMakeLists checks both. Put this block **before** the first
 `add_library` / `add_executable`, so its options reach every target:
 
 ```cmake
 option(USE_OPENACC "Build the OpenACC GPU path" OFF)
-set(MEMORY_MODE "separate" CACHE STRING "config.json:memory_mode")
+# Set by the build script from config.json on every configure. A value
+# given once is cached in the binary directory and wins over this default.
+set(MEMORY_MODE "managed" CACHE STRING "config.json:memory_mode")
 
 if(USE_OPENACC)
   if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
     message(FATAL_ERROR "USE_OPENACC=ON needs nvc++: configure with -DCMAKE_CXX_COMPILER=nvc++")
+  endif()
+  if(CMAKE_C_COMPILER_LOADED AND NOT CMAKE_C_COMPILER_ID STREQUAL "NVHPC")
+    message(FATAL_ERROR "USE_OPENACC=ON needs nvc for C: configure with -DCMAKE_C_COMPILER=nvc")
   endif()
   if(NOT GPU_CC)
     execute_process(COMMAND nvidia-smi --query-gpu=compute_cap --format=csv,noheader
@@ -201,6 +228,10 @@ if(USE_OPENACC)
   add_compile_definitions(USE_OPENACC)        # so #ifdef USE_OPENACC works
   add_compile_options(${ACC_FLAGS} -Minfo=accel)
   add_link_options(${ACC_FLAGS})
+endif()
+# NVTX 3 headers, when the compilers do not find them (see NVTX below).
+if(DEFINED ENV{NSIGHT_AI_PORT_NVTX_INC})
+  include_directories($ENV{NSIGHT_AI_PORT_NVTX_INC})
 endif()
 ```
 
@@ -219,6 +250,11 @@ target_link_libraries(test_compute_kernel PRIVATE solver_lib)
 
 - The CMake option `-DUSE_OPENACC=ON` does not define the C++ macro by
   itself; `add_compile_definitions(USE_OPENACC)` does.
+- A project with C sources names C in `project(... C CXX)`; the C check
+  above then requires `nvc` on the GPU path. Without C sources it never
+  fires.
+- Changing the compile options (a new `MEMORY_MODE`) makes CMake
+  rebuild every object of that binary directory on the next build.
 - For an external library built in the same tree, add the options to
   the project's targets with `target_compile_options` instead of
   `add_compile_options`, so the library gets none.
@@ -237,12 +273,16 @@ Apply the wiring to **both** build scripts and **every** run script.
   make -j USE_OPENACC="${USE_OPENACC:-0}"
   ```
 - **CMake:** one binary directory per configuration; the GPU one is
-  configured with `nvc++`:
+  configured with `nvc++` and `nvc`, and gets `config.json:memory_mode`
+  on every run, so the cached value always matches the config:
   ```bash
   #!/usr/bin/env bash
   set -e
   if [ "${USE_OPENACC:-0}" = "1" ]; then
-    CONFIG=gpu; DEFINES="-DUSE_OPENACC=ON -DCMAKE_CXX_COMPILER=nvc++"
+    MEMORY_MODE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["memory_mode"])' \
+      "$NSIGHT_AI_PORT_SOURCE_DIR/.nsight-ai-port/config.json")
+    CONFIG=gpu
+    DEFINES="-DUSE_OPENACC=ON -DCMAKE_CXX_COMPILER=nvc++ -DCMAKE_C_COMPILER=nvc -DMEMORY_MODE=$MEMORY_MODE"
   else
     CONFIG=cpu; DEFINES=""
   fi
@@ -288,8 +328,8 @@ prints and rebuilds nothing.
 
 ## Memory modes
 
-`MEMORY_MODE` (Make) or `-DMEMORY_MODE=` (CMake) copies
-`config.json:memory_mode`; the two must match.
+`MEMORY_MODE` (Make: the Makefile line; CMake: the build script reads
+it from `config.json`) must equal `config.json:memory_mode`.
 
 | `memory_mode` | `-gpu=` | Directives (see [patterns.md](patterns.md)) | Verified on HPC SDK 25.7, WSL 2 |
 |---------------|---------|-----------------------|----------|
@@ -306,7 +346,46 @@ prints and rebuilds nothing.
   with `Accelerator Fatal Error: The application was compiled with
   -gpu=unified, but this platform does not support Unified Memory.`
   Record that in `build_notes.txt` and switch to `managed` with the
-  user's approval.
+  user's approval, by [Changing the memory mode](#changing-the-memory-mode).
+- `managed` is fast only where `nvaccelinfo` reports `Concurrent
+  Managed Memory: Yes`. With `No`, as on the WSL 2 test machine, every
+  compute region cost about 4 ms, so a loop of short regions ran far
+  slower than the CPU; see
+  [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device)
+  for what to do and record.
+
+### Changing the memory mode
+
+To move a port, under way or finished, from one `memory_mode` to
+another, with the user's approval:
+
+1. Set `config.json:memory_mode` to the new mode.
+2. Make: set the Makefile's `MEMORY_MODE :=` line to it. CMake: nothing;
+   the build script reads `config.json`.
+3. Update the `MEMORY_MODE` and `GPU_FLAGS` lines of `build_notes.txt`.
+4. Rewrite the directives for the new mode, per
+   [patterns.md](patterns.md#data-clauses--memory-mode-policy): every
+   `{parent}/openacc/{function}_openacc.cpp` of a function whose
+   `phases.accelerate` is `true`, and every caller loop, by
+   [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device)
+   for the new mode, platform check included. A caller loop that rule
+   now leaves alone goes back to the plain call-site swap of its first
+   Phase 4e commit; a `residency-deferred:` line it no longer needs is
+   removed from `progress.json:notes`.
+5. Build the GPU tree and confirm that every object was rebuilt for the
+   new mode. Make: before the build, `make -n USE_OPENACC=1` must list a
+   compile line, with `mem:<new mode>`, for every source. CMake: the
+   build's output must show a `Building C object` or `Building CXX
+   object` line for every source. After the build, the transfer check
+   must hold: `NVCOMPILER_ACC_NOTIFY=2` on the test prints no `upload` /
+   `download` line in `managed`.
+6. For every function with `phases.accelerate: true`, re-run Phase 4c
+   steps 4 and 5 (`-Minfo=accel`, lint), Phase 4d's verify, and Phase
+   4e's dual-path verification. The `phases` flags and `status` stay as
+   they are when all of it passes.
+7. Append `memory-mode: <old> -> <new>` to `progress.json:notes`, then
+   commit the config, the build file, the rewritten files and the port
+   state with `git commit -m "memory mode: <old> -> <new>"`.
 
 ## Compute Sanitizer attribution
 
@@ -318,10 +397,14 @@ detail.
 
 ## NVTX / Profiling (Nsys Orchestrator)
 
-- Add NVTX ranges around the problem compute path (see
-  `flavors/cpp/nvtx.md`); the header-only NVTX 3 API builds on both
-  paths. Discover library paths; do not hardcode SDK paths.
-- The NVTX build should work on the CPU path first.
+- NVTX ranges and the include directory of the header-only NVTX 3 API
+  are set up in Round 0 by `flavors/cpp/nvtx.md`, which records the
+  directory as `NSIGHT_AI_PORT_NVTX_INC` in `.nsight-ai-port/env.sh`.
+  The Make and CMake patterns above add `-I$NSIGHT_AI_PORT_NVTX_INC` on
+  both paths when it is set; copy that line into `build_notes.txt`
+  (`NVTX_INC:`).
+- A translated function carries its original's `function:` range; see
+  Phase 4c in [translation.md](translation.md).
 
 ## Anti-Patterns
 

@@ -548,9 +548,12 @@ Choose `separate` when there is a concrete reason, not by default:
 
 `memory_mode` is recorded in `config.json` and is not a one-way door: if
 a later profiling round shows migration overhead, switch the mode and
-re-run the affected phases. Starting from `managed` and specializing
-after measurement is cheaper than hand-writing transfers up front and
-discovering they were unnecessary.
+re-run the affected phases. The steps are in the pack's
+`flavors/{to_lang}/{framework}/build-integration.md`, section "Changing
+the memory mode", where the pack has one (C/C++ + OpenACC today).
+Starting from `managed` and specializing after measurement is cheaper
+than hand-writing transfers up front and discovering they were
+unnecessary.
 
 Record the choice in `config.json` and use it throughout
 Phases 4c–4e (subskill translate-function). The flavor pack's
@@ -668,12 +671,15 @@ and fall back to `managed` (do not switch silently).
 
 | `memory_mode` | nvc++ flags | Directives in GPU code |
 |---------------|-------------|------------------------|
-| `separate` | `-acc=gpu -gpu=ccNN,mem:separate` | Every pointer shaped in a data clause (`copyin(p[0:n])`); residency hoisted to the caller once verified |
+| `separate` | `-acc=gpu -gpu=ccNN,mem:separate` | Every pointer shaped in a data clause (`copyin(p[0:n])`); a data region around the caller's loop, never per hot call |
 | `managed` | `-acc=gpu -gpu=ccNN,mem:managed` | **None** — compute only; `nvc++` compiles every project source |
 | `unified` | `-acc=gpu -gpu=ccNN,mem:unified` | **None** — compute only (coherent HW required) |
 
 On the GPU path `nvc++` compiles every project source and links: only
-allocations made in `nvc++`-compiled code become managed. See
+allocations made in `nvc++`-compiled code become managed. A call inside
+a loop follows "Calls inside a loop" in
+`flavors/cpp/openacc/patterns.md`, including its check for platforms
+without concurrent managed access. See
 `flavors/cpp/openacc/build-integration.md`.
 
 ## Creating `.nsight-ai-port/`
@@ -1023,7 +1029,8 @@ python3 - run_stdout.txt .nsight-ai-port/gold/main/output.txt <<'PY'
 import re, sys
 # label -> (kind, tolerance). "exact" for counts, "abs" for cancellation
 # quantities, "rel" for accumulated ones. Example values for n = 256 cells
-# of an O(1) field.
+# of an O(1) field. An "abs"/"rel" limit never goes below one unit in the
+# last printed digit of the reference: the text cannot resolve less.
 CHECKS = {"cells": ("exact", 0), "steps": ("exact", 0),
           "sum(u)": ("abs", 2.2e-16 * 256 * 100),
           "max |u-exact|": ("abs", 2.2e-16 * 1.0 * 100)}
@@ -1031,19 +1038,25 @@ def parse(path):
     vals = {}
     for line in open(path):
         for label, v in re.findall(r"([^:\s][^:]*?):\s+(-?[0-9]\S*)", line):
-            vals[label] = float(v)
+            vals[label] = v
     return vals
+def unit(text):  # one unit in the last printed digit, 1.909244E-02 -> 1e-08
+    mant, _, exp = text.lower().partition("e")
+    return 10.0 ** (int(exp or 0) - len(mant.partition(".")[2]))
 cand, ref = (parse(p) for p in sys.argv[1:3])
 missing = [k for k in CHECKS if k not in cand or k not in ref]
 if missing:
     sys.exit(f"FAIL: labels {missing} not found in both outputs")
 bad = []
 for k, (kind, tol) in CHECKS.items():
-    d = abs(cand[k] - ref[k])
-    lim = tol * abs(ref[k]) if kind == "rel" else tol
-    print(f"compare {k}: cand {cand[k]:.6e} ref {ref[k]:.6e}"
+    c, r = float(cand[k]), float(ref[k])
+    d = abs(c - r)
+    lim = tol * abs(r) if kind == "rel" else tol
+    if kind != "exact":
+        lim = max(lim, unit(ref[k]))
+    print(f"compare {k}: cand {cand[k]} ref {ref[k]}"
           f" |diff| {d:.3e} tol {lim:.1e}")
-    if d > lim:
+    if d > lim * (1 + 1e-9):   # slack for decimal-to-binary rounding only
         bad.append(k)
 sys.exit(f"FAIL: {bad}" if bad else 0)
 PY
