@@ -46,16 +46,32 @@ link library if `nvtx3/nvtx3.hpp` is unavailable.
 
 ### Finding the NVTX 3 headers
 
-Before the first NVTX edit, check each compiler the port will use (the
-project's CPU compiler, and `nvc++` / `nvcc` for the GPU path):
+Before the first NVTX edit, probe each compiler the port will use. Set
+`COMPILERS` to the project's CPU compiler and the GPU path's compiler
+(`nvc++` or `nvcc`); the line below is the `g++` + `nvc++` case:
 
 ```bash
-for c in g++ nvc++; do
-  printf '#include <nvtx3/nvtx3.hpp>\nint main() {}\n' > /tmp/nvtx_probe.cpp
-  "$c" -fsyntax-only /tmp/nvtx_probe.cpp >/dev/null 2>&1 \
-    && echo "$c: found" || echo "$c: needs -I"
+COMPILERS="g++ nvc++"
+printf '#include <nvtx3/nvtx3.hpp>\nint main() {}\n' > /tmp/nvtx_probe.cpp
+for c in $COMPILERS; do
+  if ! command -v "$c" >/dev/null 2>&1; then
+    echo "$c: PROBE ERROR: compiler not found"; continue
+  fi
+  if out=$("$c" ${NSIGHT_AI_PORT_NVTX_INC:+-I"$NSIGHT_AI_PORT_NVTX_INC"} \
+             -c /tmp/nvtx_probe.cpp -o /dev/null 2>&1); then
+    echo "$c: found"
+  elif printf '%s\n' "$out" | grep -q 'nvtx3/nvtx3.hpp'; then
+    echo "$c: needs -I"
+  else
+    echo "$c: PROBE ERROR:"; printf '%s\n' "$out"
+  fi
 done
 ```
+
+Each compiler prints one line. `found`: it reaches the header.
+`needs -I`: it ran and could not open the header. `PROBE ERROR`: the
+probe itself failed (compiler missing, command rejected); fix that and
+probe again before reading the answer.
 
 If any prints `needs -I`, find the directory that holds
 `nvtx3/nvtx3.hpp` next to the GPU compiler's CUDA headers:
@@ -74,8 +90,9 @@ Record the printed directory once, as a static path in
 export NSIGHT_AI_PORT_NVTX_INC="<the printed directory>"
 ```
 
-and add `-I$NSIGHT_AI_PORT_NVTX_INC` to the compile flags of both build
-paths (`$(NSIGHT_AI_PORT_NVTX_INC)` in Make,
+then `source .nsight-ai-port/env.sh` and run the probe again: every
+compiler must now print `found`. Add `-I$NSIGHT_AI_PORT_NVTX_INC` to
+the compile flags of both build paths (`$(NSIGHT_AI_PORT_NVTX_INC)` in Make,
 `$ENV{NSIGHT_AI_PORT_NVTX_INC}` in CMake), only when it is set. The
 C/C++ + OpenACC pack's build patterns already carry that line. If no
 directory prints, use the C API fallback below.

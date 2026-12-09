@@ -503,7 +503,9 @@ code (it exits 0 even when it could not check anything):
 compute-sanitizer "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" \
   > "$NSIGHT_AI_PORT_BUILD_DIR/gpu/sanitizer_{function}.txt" 2>&1 || true
 S="$NSIGHT_AI_PORT_BUILD_DIR/gpu/sanitizer_{function}.txt"
-if grep -qE '^========= Error: (Failed to initialize|Device not supported)' "$S"; then
+if ! command -v compute-sanitizer >/dev/null 2>&1; then
+  echo "SANITIZER NOT RUN (not installed)"
+elif grep -qE '^========= Error: (Failed to initialize|Device not supported)' "$S"; then
   echo "SANITIZER NOT RUN"
 elif grep -q '^========= ERROR SUMMARY: 0 errors' "$S"; then
   echo "SANITIZER PASSED"
@@ -529,7 +531,8 @@ The check prints one verdict:
   runs the program, unchecked, and its closing `ERROR SUMMARY` counts
   its own start-up errors, not memory errors. Append `sanitizer: not
   run: <its first "Error:" line>` to `progress.json:notes` and rely on
-  the first run. Do the same when `compute-sanitizer` is not installed.
+  the first run. `SANITIZER NOT RUN (not installed)`: append
+  `sanitizer: not run: not installed` instead.
 
 If numerical differences exceed tolerance:
   - Check index flattening (row-major; a transpose shows up as large,

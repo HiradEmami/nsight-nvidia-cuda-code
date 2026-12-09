@@ -671,7 +671,7 @@ and fall back to `managed` (do not switch silently).
 
 | `memory_mode` | nvc++ flags | Directives in GPU code |
 |---------------|-------------|------------------------|
-| `separate` | `-acc=gpu -gpu=ccNN,mem:separate` | Every pointer shaped in a data clause (`copyin(p[0:n])`); a data region around the caller's loop, never per hot call |
+| `separate` | `-acc=gpu -gpu=ccNN,mem:separate` | Every pointer shaped in a data clause (`copyin(p[0:n])`); a data region around the caller's loop, unless recorded as `residency-deferred:` (patterns.md) |
 | `managed` | `-acc=gpu -gpu=ccNN,mem:managed` | **None** — compute only; `nvc++` compiles every project source |
 | `unified` | `-acc=gpu -gpu=ccNN,mem:unified` | **None** — compute only (coherent HW required) |
 
