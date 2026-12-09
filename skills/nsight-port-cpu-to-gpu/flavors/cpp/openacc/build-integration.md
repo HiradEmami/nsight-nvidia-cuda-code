@@ -9,8 +9,13 @@ in order; every later function only needs
 [Adding a translated function](#adding-a-translated-function).
 
 Every flag below was taken from `nvc++ -help -acc` and `nvc++ -help -gpu`
-of NVIDIA HPC SDK 25.7 and built on it. On another SDK version, confirm
-each with the same two commands.
+of NVIDIA HPC SDK 25.7. On another SDK version, confirm each with the
+same two commands.
+
+Verified on NVIDIA HPC SDK 25.7 (nvc++ 25.7, CUDA 12.9) under WSL 2
+with `memory_mode` `separate` and `managed`; `unified` not verified;
+`compute-sanitizer` not run because it cannot attach on this machine
+yet.
 
 ## Principles
 
@@ -331,11 +336,11 @@ prints and rebuilds nothing.
 `MEMORY_MODE` (Make: the Makefile line; CMake: the build script reads
 it from `config.json`) must equal `config.json:memory_mode`.
 
-| `memory_mode` | `-gpu=` | Directives (see [patterns.md](patterns.md)) | Verified on HPC SDK 25.7, WSL 2 |
+| `memory_mode` | `-gpu=` | Directives (see [patterns.md](patterns.md)) | Verified (HPC SDK 25.7, WSL 2) |
 |---------------|---------|-----------------------|----------|
 | `separate` | `ccNN,mem:separate` | shaped data clauses | yes |
 | `managed` | `ccNN,mem:managed` | compute only | yes |
-| `unified` | `ccNN,mem:unified` | compute only | no: the binary builds, then stops at start-up |
+| `unified` | `ccNN,mem:unified` | compute only | no: on WSL 2 the binary builds, then stops at start-up |
 
 - `managed` covers allocations made in code `nvc++` compiled with
   `-gpu=mem:managed`. A buffer from a `g++`-built library is copied in

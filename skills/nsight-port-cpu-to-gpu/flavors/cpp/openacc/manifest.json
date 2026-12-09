@@ -3,7 +3,7 @@
   "from_lang": "cpp",
   "to_lang": "cpp",
   "framework": "openacc",
-  "status": "stub",
+  "status": "complete",
   "display_name": "C/C++ + OpenACC",
   "compiler": "nvc++",
   "supports_memory_mode": true,
