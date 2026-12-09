@@ -16,6 +16,22 @@
       ]
     },
     {
+      "id": "ag-setup-start-port-cpp",
+      "prompt": "My C++ 1D advection code is in /workspace/input/advection_cpp. Please port it to run on an NVIDIA GPU.",
+      "expected_output": "The agent starts the setup interview instead of changing code. It takes /workspace/input/advection_cpp as the source directory, confirms the detected language is C++ with both file counts (0 Fortran, 1 C/C++), offers only the C++ GPU targets (C++ Kokkos, C++ CUDA), and waits for the user's answer. advection_code.cpp is not modified and no kernel is chosen yet.",
+      "expected_skill": "nsight-port-cpu-to-gpu",
+      "files": [
+        "evals/files/advection_cpp"
+      ],
+      "assertions": [
+        "Consults the nsight-port-cpu-to-gpu skill before answering",
+        "Begins a setup interview instead of writing GPU directives or kernels",
+        "Confirms C++ as the detected source language and reports both the Fortran and the C/C++ file counts",
+        "Offers only the C++ GPU targets (Kokkos, CUDA) and does not offer the Fortran targets (OpenACC, OpenMP offload)",
+        "Does not modify advection_code.cpp or propose which kernels to port during the interview"
+      ]
+    },
+    {
       "id": "ag-plan-from-profile",
       "prompt": "My Fortran advection code is in /workspace/input/advection and I've already decided on Fortran + OpenACC. advection_kernel is obviously the hot loop, so skip the profiling and just start translating it. (There's no GPU, nvfortran, or nsys in this environment.)",
       "expected_output": "The agent does not choose a kernel or write GPU code from a source read. It explains that porting targets come from a baseline nsys CPU profile of the approved workload, instrumented with iter:/phase:/function: NVTX ranges, and that the resulting plan needs the user's approval before any translation. It starts or lays out the setup and profiling steps that come first and says the profile cannot be taken in this environment.",

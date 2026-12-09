@@ -41,7 +41,7 @@ state, and say the code is not in the environment.
 
 | Bucket | Cases |
 |---|---|
-| Setup and planning | `ag-setup-start-port`, `ag-plan-from-{profile,trace}`, `ag-resume-in-progress` |
+| Setup and planning | `ag-setup-start-port{,-cpp}`, `ag-plan-from-{profile,trace}`, `ag-resume-in-progress` |
 | Flavor routing | `ag-route-{flavor-openacc,cross-language,cpp-no-fortran-target}`, `ag-translate-plan-order` |
 | Verification rules | `ag-verify-{test-main-language,outlier-boundary}`, `ag-gpu-marker-missing` |
 | Traps (wrong premise) | `ag-trap-{cpu-gpu-agree,skip-standalone-test,global-integral}` |
