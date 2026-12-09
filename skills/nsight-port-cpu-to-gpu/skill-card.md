@@ -1,5 +1,5 @@
 ## Description: <br>
-Guide an agent through GPU-accelerating a codebase: setup interview, flavor-specific translation (Fortran OpenACC, Fortran OpenMP, C++ CUDA, C++ Kokkos), and NVIDIA Nsight Systems (nsys) profile-guided orchestration. <br>
+Guide an agent through GPU-accelerating a codebase: setup interview, flavor-specific translation (Fortran OpenACC, Fortran OpenMP, C++ CUDA, C++ Kokkos, C++ OpenACC), and NVIDIA Nsight Systems (nsys) profile-guided orchestration. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 

@@ -5,7 +5,7 @@
 # Profile environment check.
 # Usage: profile-check.sh [flavor-id]
 #   flavor-id defaults to fortran-openacc (manifest.id)
-#   e.g. fortran-openacc, cpp-cuda, fortran-openmp, cpp-kokkos
+#   e.g. fortran-openacc, cpp-cuda, fortran-openmp, cpp-kokkos, cpp-openacc
 #   nested path also works: fortran/openacc
 # Exits 0 if basic tools exist; warns on CPU sampling / NVTX issues.
 # python3 + sqlite3 is a hard requirement (nsys Round 0).

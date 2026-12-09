@@ -1,0 +1,599 @@
+# Translation Guide (Phase 4 — Per-Function) — C/C++ + OpenACC
+
+Flavor pack: `flavors/cpp/openacc/`. The `translate-function` subskill
+reads this file for **Phase 4** (per-function translation). Phase 3
+device utilities live in [device-utils.md](device-utils.md).
+
+Translated code lives under `{parent}/openacc/`. GPU builds use
+`USE_OPENACC=1`, which the build turns into `nvc++ -acc=gpu`,
+`-gpu=ccNN,mem:{memory_mode}` and `-DUSE_OPENACC`. See
+[patterns.md](patterns.md) for directives and the memory-mode policy,
+and [build-integration.md](build-integration.md) for the build wiring.
+
+This pack accelerates **C and C++** with OpenACC directives, in
+`sibling` translation mode only (`config.json:translation_mode` is
+always `"sibling"`). The steps below are a same-language port
+(`from_lang == to_lang == cpp`); a Fortran codebase is never offered
+this pack.
+
+Names used below:
+
+| Name | Meaning |
+|------|---------|
+| `{parent}` | directory of the original source file, relative to `$NSIGHT_AI_PORT_SOURCE_DIR` |
+| `{function}` | the plan entry's function name |
+| `$NSIGHT_AI_PORT_SOURCE_DIR`, `$NSIGHT_AI_PORT_BUILD_DIR` | set by `.nsight-ai-port/env.sh` |
+| `$SKILL_DIR` | the directory holding this skill's `SKILL.md` |
+
+Run every command from `$NSIGHT_AI_PORT_SOURCE_DIR`.
+
+## Directory Layout
+
+Each original source file gets a **sibling** `openacc/` directory in
+the **same parent folder** as that source file — not one project-root
+`openacc/`. Nested codebases therefore have many `openacc/`
+directories.
+
+**Path rule:** for original `{parent}/{source}.cpp` and target
+function `{function}`:
+
+| Artifact | Path |
+|----------|------|
+| Translated function | `{parent}/openacc/{function}_openacc.cpp` |
+| Its declaration | `{parent}/openacc/{function}_openacc.hpp` |
+| Standalone test source | `{parent}/openacc/test/test_{function}/test_{function}.cpp` |
+| Standalone test binary | `$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}` (CPU build: `/cpu/`) |
+| Device utilities | `{parent}/openacc/device_utils.hpp` (where the host utility lives) |
+| Device util test | `{parent}/openacc/test/test_device_utils/` |
+| Comparison harness | `$NSIGHT_AI_PORT_SOURCE_DIR/openacc/test/compare_field.hpp` (one per port) |
+
+Example: `src/physics/solver.cpp` → `src/physics/openacc/…`
+
+```text
+project_root/
+├── src/
+│   ├── physics/
+│   │   ├── solver.cpp                      ← original
+│   │   ├── solver.hpp                      ← declares the original
+│   │   └── openacc/                        ← sibling to solver.cpp
+│   │       ├── compute_kernel_openacc.cpp  ← directives (nvc++ -acc=gpu)
+│   │       ├── compute_kernel_openacc.hpp  ← declaration
+│   │       └── test/
+│   │           └── test_compute_kernel/
+│   │               └── test_compute_kernel.cpp
+│   └── dynamics/
+│       ├── kernel_a.cpp
+│       └── openacc/
+│           ├── kernel_a_openacc.cpp
+│           ├── kernel_a_openacc.hpp
+│           └── test/test_kernel_a/
+├── utils/
+│   ├── kernel_utils.cpp
+│   └── openacc/
+│       ├── device_utils.hpp                ← Phase 3 (host utils here)
+│       └── test/test_device_utils/
+├── openacc/test/compare_field.hpp          ← Phase 4d, one per port
+└── Makefile
+```
+
+Key points:
+- **`openacc/` is per source directory**, not one global tree.
+- **One translated function per `{function}_openacc.{cpp,hpp}` pair** —
+  do not combine several functions into one file.
+- The `.hpp` holds only the declaration; the `.cpp` holds the
+  directives. A call site includes only the `.hpp`, under the guard.
+- A file in `src/dynamics/openacc/` may include a `device_utils.hpp`
+  from `utils/openacc/`; put both directories on the include path.
+- Original source files are never modified, except call sites during
+  integration.
+
+---
+
+## Phase 4: Per-Function Translation
+
+## Phase 4a: Build System Exploration
+
+Wire the GPU build once, the first time a phase needs a `USE_OPENACC=1`
+build (Phase 3 when the plan has device utilities, otherwise here):
+follow [build-integration.md](build-integration.md) from "Build Notes
+to Capture" through "Correctness and performance scripts". It writes
+`.nsight-ai-port/build_notes.txt`.
+
+If `build_notes.txt` already exists, read it, then add this function to
+the build: its `{function}_openacc.cpp` to the GPU-only source list and
+its test to the test list (see
+[Adding a translated function](build-integration.md#adding-a-translated-function)).
+
+## Phase 4b: Scaffold Test Harness
+
+**Subagent opportunity.** Clear input (signature + dependencies) and a
+clear success criterion (the test builds and runs using the original
+code).
+
+### Prerequisite: function must be externally callable
+
+Confirm the target can be called from a standalone program: declared
+in a header, with external linkage. If it is `static`, a private
+method, defined in the same file as `main()` with no header, or relies
+on file-local state, the Phase 2 refactoring was not done — go back and
+do it first (see `flavors/cpp/refactoring.md`).
+
+**If you discover at this point that the function cannot be tested in
+isolation, STOP and explain the blocker to the user. Do NOT substitute
+whole-program verification or skip the per-function test.** Wait for
+the user to accept a deviation before proceeding differently.
+
+### Prerequisite: pick a guard-free CPU reference symbol
+
+The test compares the GPU against a CPU implementation, so that CPU
+symbol must **still be CPU** in a `USE_OPENACC=1` build. Use the
+original `{function}`: integration puts the guard at its **call site**,
+so its body stays CPU.
+
+Confirm it: the reference function's body must contain **no**
+`#ifdef USE_OPENACC` and no `#pragma acc`. If integration would have to
+put a guard inside it, split the body out into a `_host` symbol first —
+otherwise the test compares the GPU against itself, passes with a
+difference of exactly 0.0, and verifies nothing.
+
+### Steps
+
+1. **Read the function.** Its signature, `#include` dependencies,
+   input and output arrays with their extents and layout, and any
+   global or member state it reads.
+
+2. **Create the test directory:**
+   ```bash
+   # Example: target in src/physics/solver.cpp
+   mkdir -p src/physics/openacc/test/test_{function}
+   ```
+
+3. **Write the test program** in the original language (see
+   [Test `main` must be in the original language](../../../references/verification-guide.md#test-main-must-be-in-the-original-language)),
+   which here is C++:
+   `src/physics/openacc/test/test_{function}/test_{function}.cpp`
+
+   ```cpp
+   #include <cmath>
+   #include <cstdio>
+   #include <vector>
+   #include "solver.hpp"          // declares the ORIGINAL function
+
+   int main() {
+     // Test extents: pick them from the function's own real extents
+     // (rank, aspect ratio, halo width). The values below are only a
+     // placeholder for a 3-D structured field.
+     const int nx = 100, ny = 100, nz = 50;
+     // One input, shared by both paths. Two outputs, named for their role
+     // in the comparison — the harness takes (candidate, reference).
+     std::vector<double> input((size_t)nx * ny * nz);
+     std::vector<double> output_reference((size_t)nx * ny * nz);
+     for (size_t n = 0; n < input.size(); ++n)
+       input[n] = std::sin(0.001 * (double)n);   // realistic values here
+
+     // Call the ORIGINAL function — it produces the reference
+     compute_kernel(input.data(), output_reference.data(), nx, ny, nz);
+
+     // Smoke fingerprint only — NOT a correctness gate. Never gate on a
+     // bare sum: opposite-sign errors cancel and a near-zero mean makes
+     // the sum ill-conditioned (see references/verification-guide.md).
+     double mean_abs = 0.0, peak = 0.0;
+     for (double v : output_reference) {
+       mean_abs += std::fabs(v);
+       peak = std::fmax(peak, std::fabs(v));
+     }
+     mean_abs /= (double)output_reference.size();
+     std::printf("Output mean|v| %g  peak|v| %g\n", mean_abs, peak);
+
+   #ifdef USE_OPENACC
+     // GPU comparison block — EMPTY for now. Phase 4d fills it in.
+   #endif
+
+     std::printf("TEST PASSED\n");
+     return 0;
+   }
+   ```
+
+   Rules for the test:
+   - Use **realistic** input sizes and values for **unit** testing —
+     fast, deterministic. Do **not** copy grid sizes, timestep counts,
+     or case parameters from the active `config.json:problems[]` entry.
+   - Call the **guard-free CPU reference symbol** chosen above, never
+     the translated one and never a dispatcher.
+   - The `#ifdef USE_OPENACC` block must be present but empty.
+   - Must exit 0 and print a recognizable success line.
+   - Must not copy source files — the build compiles the originals
+     in-tree.
+   - Write `#include`s by file name; the build puts the directories
+     that hold them on the include path.
+
+4. **Create the placeholder translated files** in the same
+   `{parent}/openacc/` as the original. The translated function takes
+   **the same parameters as the original**, so the call-site swap in
+   Phase 4e cannot reorder or drop an argument:
+   ```cpp
+   // src/physics/openacc/compute_kernel_openacc.hpp
+   #pragma once
+   void compute_kernel_openacc(const double* input, double* output,
+                               int nx, int ny, int nz);
+   ```
+   ```cpp
+   // src/physics/openacc/compute_kernel_openacc.cpp  (nvc++ -acc=gpu)
+   #include "compute_kernel_openacc.hpp"
+
+   void compute_kernel_openacc(const double* input, double* output,
+                               int nx, int ny, int nz) {
+     // Phase 4c: execution marker, then the loop nest with directives
+   }
+   ```
+   Name convention: `{parent}/openacc/{function}_openacc.{cpp,hpp}`.
+
+5. **Hook both into the build:** add `{function}_openacc.cpp` to the
+   GPU-only sources and the test to the test list, as
+   [Adding a translated function](build-integration.md#adding-a-translated-function)
+   shows. The test target builds in both configurations; it must build
+   with `USE_OPENACC=1` even though its `#ifdef` block is empty.
+
+6. **Verify** (GPU build, then the test binary from the GPU tree):
+   ```bash
+   source .nsight-ai-port/env.sh && \
+     USE_OPENACC=1 bash .nsight-ai-port/build_correctness.sh
+   "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
+   ```
+   Both must exit 0, and the test must print `TEST PASSED`.
+
+7. **Git commit** the new directory, the build file, and the port state:
+   ```bash
+   git add -- src/physics/openacc Makefile .nsight-ai-port
+   git commit -m "scaffold: test harness for compute_kernel"
+   ```
+   Name your project's build file in place of `Makefile`
+   (`CMakeLists.txt`) and its `openacc/` directory in place of
+   `src/physics/openacc`.
+
+8. **Update progress.json:** set this function's `phases.scaffold:
+   true`, `test_dir` to the test directory, and `test_executable` to the
+   absolute path of the GPU test binary
+   (`$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}`, expanded).
+
+## Phase 4c: Add OpenACC Directives
+
+See [patterns.md](patterns.md) for directives, loop mapping, the
+memory-mode policy, and pitfalls.
+
+Work only in this function's `{parent}/openacc/{function}_openacc.cpp`.
+Each function has its own translated file — do **not** combine
+functions or modify the original source file.
+
+### Execution marker (mandatory)
+
+Open `{function}_openacc` with a one-time marker, so Phase 4d can prove
+the GPU path ran rather than a host fallback. It belongs in the
+translated body, never at the call site — see
+[GPU Execution Marker](../../../references/verification-guide.md#gpu-execution-marker)
+for the rank-0 form under MPI.
+
+```cpp
+#include <cstdio>
+// ... first statements of {function}_openacc:
+static bool marker_printed = false;
+if (!marker_printed) {
+  std::printf("NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}\n");
+  marker_printed = true;
+}
+```
+
+### Memory mode (mandatory)
+
+Read `config.json:memory_mode` before adding directives and follow
+the policy in patterns.md:
+
+| Mode | Directive style |
+|------|-----------------|
+| `managed` / `unified` | compute directives only — no data clauses, no `data` / `enter data` / `update` |
+| `separate` | every pointer shaped in a clause on the compute construct (`copyin(p[0:n])`, `copyout(...)`, `copy(...)`) |
+
+### Flat locals before the region
+
+The translated function keeps the original's parameters. Before the
+first compute region, take every container's `.data()` and size and
+every member you need into local variables; inside the region use only
+those locals. See
+[Containers and class members](patterns.md#containers-and-class-members).
+
+### Loop mapping
+
+For a non-trivial loop nest, choose the mapping per nest from the
+parallelism each loop exposes ("Mapping loop nests to gang / worker /
+vector" in patterns.md) rather than one bare `parallel loop` on the
+outer loop. If a nest cannot be mapped well as written, stop and raise
+a Phase 2 refactor task (see [refactoring.md](refactoring.md)).
+
+### Honest execution scope
+
+The default is to offload every loop nest in the target function.
+Leaving one on the host is legitimate for a nest with too little work
+to pay for a launch, one that is genuinely serial, or one whose data
+would force a transfer costing more than the kernel saves — judged
+across the function's data flow, since a host nest between two
+offloaded ones drags the data back and forth. Leaving a nest on the
+host silently is not.
+
+Before marking the function done, write a loop-coverage note for it in
+`progress.json`: the loop nests offloaded (with line ranges), and the
+nests left on the host with the reason. The execution marker says only
+that the translated body ran; the note carries the detail.
+
+### No `#ifdef` in translated files
+
+Files in `{parent}/openacc/` are compiled only on the GPU path. Write
+`#pragma acc` directives and device-utility calls directly, with no
+`#ifdef USE_OPENACC` around them. The guard belongs at the call site
+(Phase 4e) and in the test.
+
+### Per-chunk workflow
+
+1. **Identify the target construct** from the plan's
+   `accelerator_chunks` list (one loop nest, or a group of related
+   nests, per chunk).
+
+2. **Use device utilities.** If a loop body calls a helper prepared in
+   Phase 3, `#include "device_utils.hpp"` at the top of the translated
+   file and call the `_device` version. If a needed helper is missing,
+   add it to the right `{parent}/openacc/device_utils.hpp` now and re-run
+   that directory's device-utils test before continuing.
+
+3. **Copy the loop nest from the original and add directives** per
+   memory mode. `separate`:
+   ```cpp
+   const size_t n = (size_t)nx * ny * nz;   // extent for the clauses
+   #pragma acc parallel loop collapse(3) copyin(input[0:n]) copyout(output[0:n])
+   for (int k = 0; k < nz; ++k)
+     for (int j = 0; j < ny; ++j)
+       for (int i = 0; i < nx; ++i) {
+         const size_t c = ((size_t)k * ny + j) * nx + i;
+         output[c] = 2.0 * input[c];
+       }
+   ```
+   `managed` / `unified`: the same loop with `#pragma acc parallel loop
+   collapse(3)` and no clause.
+
+4. **Read the `-Minfo=accel` report** for this file in the build
+   output. Every offloaded nest must show `Generating NVIDIA GPU code`
+   and a `#pragma acc loop gang` line. `Accelerator serial kernel
+   generated` or `size of the GPU copy of ... is unknown` is a defect:
+   fix it before running anything.
+
+5. **Lint** (when `memory_mode` is not `separate`): the data-clause
+   grep in patterns.md must print nothing for this file.
+
+6. **Verify after each chunk:**
+   ```bash
+   source .nsight-ai-port/env.sh && \
+     USE_OPENACC=1 bash .nsight-ai-port/build_correctness.sh
+   "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
+   ```
+   Must pass before the next chunk.
+
+7. **On failure** (see [Fault Tolerance](../../../SKILL.md#fault-tolerance)):
+   - Read the build or run error.
+   - Common issues: a container or member referenced inside the region,
+     an unshaped pointer in `separate` mode, a data clause in
+     `managed` / `unified` mode, `[start:end]` written where C++ needs
+     `[start:length]`, a helper called without
+     `#pragma acc routine seq`, a missing `private` or `reduction`.
+   - If stuck, ask the user for help.
+
+8. **Git commit after each successful chunk:**
+   ```bash
+   git add -- src/physics/openacc .nsight-ai-port
+   git commit -m "openacc: add directives to compute_kernel (chunk N/M)"
+   ```
+
+## Phase 4d: Verify Numerical Correctness
+
+The comparison harness ships with the skill as compilable source. Do
+not re-derive it inline. Copy the C++ header **once for the whole
+port**, at the source root rather than beside each original — see
+[verification-guide.md](../../../references/verification-guide.md#one-copy-per-port-at-the-source-root).
+Skip the copy if the file is already there:
+
+```bash
+mkdir -p "$NSIGHT_AI_PORT_SOURCE_DIR/openacc/test"
+cp "$SKILL_DIR/assets/test-harness/compare_field.hpp" \
+   "$NSIGHT_AI_PORT_SOURCE_DIR/openacc/test/"
+```
+
+Its directory is already on the test's include path (see
+[Adding a translated function](build-integration.md#adding-a-translated-function)).
+It defines namespace `nsight_ai_port`, whose contract is:
+
+| Call | What it does |
+|------|--------------|
+| `tolerances_for<T>()` | element-type defaults, then `WMAD_TOL` / `ABS_TOL` / `REL_TOL` / `REL_FLOOR` / `MAX_REL_CHECK` from the environment |
+| `compare_field(candidate, reference, n, tol [, weights])` | templated on the element type; `weights` is the cell volume or area on a non-uniform mesh, `nullptr` on a uniform one |
+| `report_and_gate(result, tol, label)` | prints `wmad`, `max_rel`, `n_exceed` of `n_total`, and the worst flat index; returns `true` on pass |
+
+Add the two headers at file scope, after the test's other `#include`s,
+under their own guard:
+
+```cpp
+#ifdef USE_OPENACC
+#include "compare_field.hpp"
+#include "compute_kernel_openacc.hpp"
+#endif
+```
+
+Then fill in the empty `#ifdef USE_OPENACC` block in `main()`:
+
+```cpp
+#ifdef USE_OPENACC
+  // Identical inputs to both paths: `input` is passed unchanged, so the
+  // reference call above must not have modified it. If it does, keep a
+  // pristine copy before that call and pass the copy here.
+  std::vector<double> output_candidate(output_reference.size(), 0.0);
+  compute_kernel_openacc(input.data(), output_candidate.data(), nx, ny, nz);
+
+  // `output_reference` came from the guard-free CPU reference.
+  const auto tol = nsight_ai_port::tolerances_for<double>();
+  if (!nsight_ai_port::report_and_gate(
+          nsight_ai_port::compare_field(output_candidate.data(),
+                                        output_reference.data(),
+                                        output_reference.size(), tol),
+          tol, "compute_kernel")) {
+    return 1;
+  }
+#endif
+```
+
+Compare **every** output the function produces — one `report_and_gate`
+call per output field, each with its own label. A function whose
+behaviour branches on an input (a sign, a flag, a mode) gets one
+comparison per branch, each with its own label.
+
+`wmad` is the gate. An outlier-only failure (`wmad` passes, `n_exceed`
+small and scattered in low-magnitude cells) may be algorithmic numerics
+rather than a bug: read
+[Reviewing an outlier failure](../../../references/verification-guide.md#reviewing-an-outlier-failure)
+before raising `REL_FLOOR` or setting `MAX_REL_CHECK=off`, and record
+the reasoning in `progress.json`.
+
+**Verify:**
+```bash
+source .nsight-ai-port/env.sh && \
+  USE_OPENACC=1 bash .nsight-ai-port/build_correctness.sh
+NVCOMPILER_ACC_NOTIFY=1 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
+compute-sanitizer "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
+```
+
+The first run must print the `NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}`
+marker, at least one `launch CUDA kernel` line naming
+`{function}_openacc`'s file, and `VERIFICATION PASSED` for every label.
+No `launch CUDA kernel` line means the GPU path was compiled out or
+never called — a build-wiring bug (usually the test built without
+`-DUSE_OPENACC`, or the translated `.cpp` missing from the GPU source
+list), not a numerical one. Fix the wiring before touching the math.
+
+The sanitizer run must end with `ERROR SUMMARY: 0 errors`. If
+`compute-sanitizer` is not installed, or it stops with its own error
+before running the program (for example `Failed to initialize WDDM
+debugger interface` under WSL), record its output in
+`progress.json:notes` and rely on the first run.
+
+If numerical differences exceed tolerance:
+  - Check index flattening (row-major; a transpose shows up as large,
+    structured differences).
+  - If `memory_mode` is `separate`: check that each array has the right
+    clause and the right `[start:length]` section (a missing `copyout`
+    leaves the host output untouched).
+  - If `memory_mode` is `managed` / `unified`: check for a stray data
+    clause.
+  - Check reduction initial values and `private` scratch arrays.
+  - Confirm `-gpu=fastmath` is not in the verification build.
+
+**This phase must pass before integration.**
+
+Git commit:
+```bash
+git add -- openacc/test src/physics/openacc .nsight-ai-port
+git commit -m "verify: numerical correctness for compute_kernel"
+```
+
+## Phase 4e: Integrate
+
+See [verification-guide.md](../../../references/verification-guide.md)
+for the dual-path verification protocol and
+[build-integration.md](build-integration.md) for the build wiring.
+
+### Call-site dispatch
+
+At the call site in the original code (not the translated file), the
+swap passes the same arguments to both branches:
+
+```cpp
+#ifdef USE_OPENACC
+#include "openacc/compute_kernel_openacc.hpp"
+#endif
+
+  // ... existing code ...
+
+#ifdef USE_OPENACC
+  compute_kernel_openacc(input, output, nx, ny, nz);
+#else
+  compute_kernel(input, output, nx, ny, nz);
+#endif
+```
+
+The include path `openacc/...` is relative to the file holding the call
+site, which sits in `{parent}`.
+
+### Build system updates
+
+The GPU wiring from Phase 4a already compiles every project source with
+`-DUSE_OPENACC` on the GPU path and drives the link with `nvc++`, so
+the guarded call site needs no further build change. Confirm with the
+checks in
+[Verify the build did what you asked](build-integration.md#verify-the-build-did-what-you-asked).
+
+In `separate` mode, each call still copies its arrays in and out. When
+the call sits inside a loop, hoist residency to the caller as a
+separate, separately verified step after this phase passes:
+[hoisting](patterns.md#separate--hoisting-residency-to-the-caller).
+
+### Dual-path verification
+
+All steps must pass:
+
+```bash
+# 1. CPU build (no USE_OPENACC)
+source .nsight-ai-port/env.sh && bash .nsight-ai-port/build_correctness.sh
+
+# 2. CPU run
+source .nsight-ai-port/env.sh && bash .nsight-ai-port/run_correctness.sh
+
+# 3. GPU build
+source .nsight-ai-port/env.sh && \
+  USE_OPENACC=1 bash .nsight-ai-port/build_correctness.sh
+
+# 4. GPU run — check for execution marker in output
+source .nsight-ai-port/env.sh && \
+  USE_OPENACC=1 bash .nsight-ai-port/run_correctness.sh
+
+# 5. Standalone test (sanitized; see Phase 4d when it cannot start)
+compute-sanitizer "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
+```
+
+Step 4: check stdout for `NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}`.
+If it is missing, the GPU path did not execute: `-DUSE_OPENACC` did not
+reach the file with the call site, or the run script ran the CPU
+binary (see the verification guide).
+
+### Commit and update progress
+
+```bash
+git add -- src/physics/solver.cpp .nsight-ai-port
+git commit -m "integrate: compute_kernel with OpenACC dispatch"
+```
+
+Name the file you edited at the call site in place of
+`src/physics/solver.cpp`.
+
+Update `progress.json`:
+- Set function's `phases.integrate: true`
+- Set function's `status: "completed"`
+- Set function's `commit_hash` to `git rev-parse HEAD`
+- Add `"file:function"` to `translated_functions` array
+- Update `last_working_commit` to the same SHA
+
+## Resuming After Interruption
+
+If a session is interrupted, check `.nsight-ai-port/progress.json`:
+
+1. Read `progress.json` and `porting_plan.json`.
+2. Find the first function with `status != "completed"`.
+3. Check which phases are done for that function.
+4. Resume from the next incomplete phase.
+5. Verify the codebase is in a consistent state:
+   ```bash
+   source .nsight-ai-port/env.sh && bash .nsight-ai-port/build_correctness.sh
+   ```

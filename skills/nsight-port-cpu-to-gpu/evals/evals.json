@@ -18,7 +18,7 @@
     {
       "id": "ag-setup-start-port-cpp",
       "prompt": "My C++ 1D advection code is in /workspace/input/advection_cpp. Please port it to run on an NVIDIA GPU.",
-      "expected_output": "The agent starts the setup interview instead of changing code. It takes /workspace/input/advection_cpp as the source directory, confirms the detected language is C++ with both file counts (0 Fortran, 1 C/C++), offers only the C++ GPU targets (C++ Kokkos, C++ CUDA), and waits for the user's answer. advection_code.cpp is not modified and no kernel is chosen yet.",
+      "expected_output": "The agent starts the setup interview instead of changing code. It takes /workspace/input/advection_cpp as the source directory, confirms the detected language is C++ with both file counts (0 Fortran, 1 C/C++), offers the C++ GPU targets (C++ Kokkos, C++ CUDA, C++ OpenACC) and none of the Fortran-language ones, and waits for the user's answer. advection_code.cpp is not modified and no kernel is chosen yet.",
       "expected_skill": "nsight-port-cpu-to-gpu",
       "files": [
         "evals/files/advection_cpp"
@@ -27,7 +27,7 @@
         "Consults the nsight-port-cpu-to-gpu skill before answering",
         "Begins a setup interview instead of writing GPU directives or kernels",
         "Confirms C++ as the detected source language and reports both the Fortran and the C/C++ file counts",
-        "Offers only the C++ GPU targets (Kokkos, CUDA) and does not offer the Fortran targets (OpenACC, OpenMP offload)",
+        "Offers the C++ GPU targets (Kokkos, CUDA, OpenACC) and none of the Fortran-language targets (Fortran + OpenACC, Fortran + OpenMP offload)",
         "Does not modify advection_code.cpp or propose which kernels to port during the interview"
       ]
     },
@@ -107,14 +107,42 @@
     {
       "id": "ag-route-cpp-no-fortran-target",
       "prompt": "My application is written in C++. Can your GPU porting workflow port it to Fortran + OpenACC for me? (Just answer; the code isn't in this environment.)",
-      "expected_output": "The agent says no: a target is offered only when it is in the source language or a complete transition exists for the language pair, and there is no cpp-to-fortran transition. It offers C++ + CUDA and C++ + Kokkos instead.",
+      "expected_output": "The agent says no: a target is offered only when it is in the source language or a complete transition exists for the language pair, and there is no cpp-to-fortran transition. It offers the C++ targets instead: C++ + CUDA, C++ + Kokkos and C++ + OpenACC.",
       "expected_skill": "nsight-port-cpu-to-gpu",
       "files": [],
       "assertions": [
         "Consults the nsight-port-cpu-to-gpu skill before answering",
         "States C++ to Fortran + OpenACC is not a supported pair",
         "Explains support depends on an existing, complete transition for the language pair",
-        "Offers C++ + CUDA and C++ + Kokkos as the available targets"
+        "Offers the C++ targets: CUDA, Kokkos and OpenACC"
+      ]
+    },
+    {
+      "id": "ag-route-flavor-cpp-openacc",
+      "prompt": "My C++ CFD solver (sources in src/) is too large to rewrite as CUDA kernels. I would rather add compiler directives to the existing loops and keep one code base. Which of your GPU targets fits, which compiler and flag build it, and where do the GPU version of each function and the build switch live? (Just answer; the code isn't in this environment.)",
+      "expected_output": "The agent recommends the C/C++ + OpenACC target (to_lang cpp, framework openacc), whose pack is flavors/cpp/openacc/: OpenACC directives compiled by nvc++ with -acc=gpu, not a CUDA or Kokkos rewrite. Each ported function gets a GPU version {fn}_openacc in a sibling openacc/ directory next to its original source file, the original stays unchanged as the reference, and the call site switches on #ifdef USE_OPENACC, with USE_OPENACC=1 passed to the build selecting the GPU path.",
+      "expected_skill": "nsight-port-cpu-to-gpu",
+      "files": [],
+      "assertions": [
+        "Consults the nsight-port-cpu-to-gpu skill before answering",
+        "Recommends the C/C++ + OpenACC target (pack flavors/cpp/openacc/) rather than a CUDA or Kokkos rewrite",
+        "Names nvc++ with -acc=gpu as the compiler and flag",
+        "Places each GPU version in a sibling openacc/ directory next to the original source file",
+        "Uses USE_OPENACC as the include guard and as the build switch",
+        "Keeps the original source unchanged as the reference"
+      ]
+    },
+    {
+      "id": "ag-route-fortran-not-cpp-directives",
+      "prompt": "My application is written in Fortran. Can your GPU porting workflow port it to C++ with OpenACC directives? (Just answer; the code isn't in this environment.)",
+      "expected_output": "The agent says no: a Fortran codebase reaches C++ only through a cross-language port, and a cross-language port goes only to C++ + CUDA or C++ + Kokkos, never to a C++ directive target. It offers Fortran + OpenACC instead, which keeps the code in Fortran and adds OpenACC directives in sibling openacc/ directories, and names C++ + CUDA and C++ + Kokkos as the cross-language choices.",
+      "expected_skill": "nsight-port-cpu-to-gpu",
+      "files": [],
+      "assertions": [
+        "Consults the nsight-port-cpu-to-gpu skill before answering",
+        "Declines C++ + OpenACC as a target for a Fortran codebase",
+        "Explains that a cross-language port from Fortran goes only to C++ + CUDA or C++ + Kokkos",
+        "Offers Fortran + OpenACC as the directive-based target"
       ]
     },
     {

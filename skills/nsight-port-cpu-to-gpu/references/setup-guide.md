@@ -187,11 +187,15 @@ If the user overrides, use their value.
 
 ### Q2: GPU porting target → `to_lang`, `framework`
 
-Offer only the targets whose `to_lang` equals `from_lang`, or for
-which `transitions/{from_lang}-to-{to_lang}.md` exists with
-frontmatter `status: complete`. This is the only supported-pair
-check; later stages assume it passed. (Today: a Fortran codebase
-sees all four; a C++ codebase sees only (b) and (c).)
+Offer a target when its `to_lang` equals `from_lang`. Offer a
+cross-language target (`to_lang` differs from `from_lang`) only when it
+is C/C++ + CUDA or C/C++ + Kokkos and
+`transitions/{from_lang}-to-{to_lang}.md` exists with frontmatter
+`status: complete`; a cross-language port never goes to a C/C++
+directive target such as C/C++ + OpenACC. This is the only
+supported-pair check; later stages assume it passed. So a Fortran
+codebase sees (a), (b), (c) and (d); a C/C++ codebase sees (b), (c)
+and (e).
 
 > "What GPU target should I port to? Pick one:"
 >
@@ -203,6 +207,8 @@ sees all four; a C++ codebase sees only (b) and (c).)
 > directories; `nvcc`, C++17.
 > **d) Fortran + OpenMP offload** — nvfortran `-mp=gpu`;
 > `!$omp target` directives in sibling `openmp/` directories.
+> **e) C/C++ + OpenACC** — nvc++ `-acc=gpu`; `#pragma acc`
+> directives in sibling `openacc/` directories, C++17.
 
 | Choice | `to_lang` | `framework` |
 |--------|-----------|-------------|
@@ -210,15 +216,15 @@ sees all four; a C++ codebase sees only (b) and (c).)
 | (b) | `cpp` | `kokkos` |
 | (c) | `cpp` | `cuda` |
 | (d) | `fortran` | `openmp` |
+| (e) | `cpp` | `openacc` |
 
 `from_lang` comes from Q1b; `to_lang` + `framework` come from the
 choice above. Write all three to `config.json`.
 
 After the user chooses, read
-`flavors/{to_lang}/{framework}/manifest.json`. All four framework
-targets are `"status": "complete"` today. If a flavor is marked
-`"status": "stub"`, stop and tell the user it is not yet fully
-supported — do not proceed.
+`flavors/{to_lang}/{framework}/manifest.json`. If it has
+`"status": "stub"`, stop and tell the user this target is not yet
+fully supported — do not proceed.
 
 Set `include_guard` to `USE_{FRAMEWORK}` (upper-cased `framework`)
 unless overridden in Q7.
@@ -467,7 +473,8 @@ Default: `USE_{FRAMEWORK}` (e.g. `USE_OPENACC`, `USE_CUDA`).
 ### Q8: Memory mode → `memory_mode`
 
 Ask only when the flavor manifest has `"supports_memory_mode": true`
-(fortran-openacc, fortran-openmp, cpp-kokkos, and cpp-cuda today).
+(fortran-openacc, fortran-openmp, cpp-kokkos, cpp-cuda, and
+cpp-openacc today).
 Otherwise set
 `"separate"` and skip the question.
 
@@ -578,7 +585,7 @@ lines are inert comments without the GPU flag). Otherwise set
 | (b) | `"inline"` |
 
 Default: `"sibling"`. Inline mode is only valid for the two
-Fortran directive flavors; for C++ CUDA/Kokkos always use
+Fortran directive flavors; for every C/C++ target always use
 `"sibling"`. The translate-function subskill opens the flavor pack's
 `translation.md` and follows its routing based on `translation_mode`;
 that router then redirects to the mode-specific guide
@@ -656,6 +663,18 @@ back to `separate` (do not switch silently).
 `flavors/cpp/cuda/build-integration.md`. `unified` mode needs a
 coherent platform (HMM / Grace Hopper); if unavailable, record the gap
 and fall back to `managed` (do not switch silently).
+
+**C/C++ + OpenACC (nvc++, C++17):**
+
+| `memory_mode` | nvc++ flags | Directives in GPU code |
+|---------------|-------------|------------------------|
+| `separate` | `-acc=gpu -gpu=ccNN,mem:separate` | Every pointer shaped in a data clause (`copyin(p[0:n])`); residency hoisted to the caller once verified |
+| `managed` | `-acc=gpu -gpu=ccNN,mem:managed` | **None** — compute only; `nvc++` compiles every project source |
+| `unified` | `-acc=gpu -gpu=ccNN,mem:unified` | **None** — compute only (coherent HW required) |
+
+On the GPU path `nvc++` compiles every project source and links: only
+allocations made in `nvc++`-compiled code become managed. See
+`flavors/cpp/openacc/build-integration.md`.
 
 ## Creating `.nsight-ai-port/`
 

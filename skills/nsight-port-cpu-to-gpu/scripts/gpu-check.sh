@@ -5,7 +5,7 @@
 # GPU environment check for Nsight AI Porting Agent.
 # Usage: gpu-check.sh [flavor-id]
 #   flavor-id defaults to fortran-openacc (manifest.id)
-#   e.g. fortran-openacc, cpp-cuda, fortran-openmp, cpp-kokkos
+#   e.g. fortran-openacc, cpp-cuda, fortran-openmp, cpp-kokkos, cpp-openacc
 #   nested path also works: fortran/openacc
 
 set -euo pipefail

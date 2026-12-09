@@ -4,9 +4,9 @@ name: nsight-port-cpu-to-gpu
 description: >-
   Guide an agent through GPU-accelerating a codebase: setup interview,
   flavor-specific translation (Fortran OpenACC, Fortran OpenMP, C++
-  CUDA, C++ Kokkos), and NVIDIA Nsight Systems (nsys) profile-guided
-  orchestration. Use when porting HPC applications to GPU. Do not use
-  for porting or optimizing 
+  CUDA, C++ Kokkos, C++ OpenACC), and NVIDIA Nsight Systems (nsys)
+  profile-guided orchestration. Use when porting HPC applications to
+  GPU. Do not use for porting or optimizing 
   individual standalone kernels.
 metadata:
   author: Ben Ryan <beryan@nvidia.com>
@@ -74,6 +74,7 @@ flavors/{to_lang}/{framework}/
 | Fortran + OpenMP | `fortran` | `openmp` | `flavors/fortran/openmp/` |
 | C/C++ + CUDA | `cpp` | `cuda` | `flavors/cpp/cuda/` |
 | C/C++ + Kokkos | `cpp` | `kokkos` | `flavors/cpp/kokkos/` |
+| C/C++ + OpenACC | `cpp` | `openacc` | `flavors/cpp/openacc/` |
 
 Read `flavors/{to_lang}/{framework}/manifest.json` for pack facts
 (compiler, status, supported modes). Names are not in the manifest —
@@ -92,9 +93,9 @@ is the translated CPU body. Inline mode's frozen CPU copy is
 Q7 may override it, so always read the framework guard from
 `config.json`, never construct it.
 
-All four framework packs are `complete`. If a stub flavor is added
-(`manifest.status: "stub"`), stop after the interview and tell the user
-it is not yet fully supported.
+Each pack's `manifest.status` says whether it is `complete`. If the
+chosen pack is a stub (`manifest.status: "stub"`), stop after the
+interview and tell the user it is not yet fully supported.
 
 Language-level docs (keyed on the language of the code you are
 editing):
@@ -117,7 +118,8 @@ source → CUDA C++), **also** resolve the **transition**:
 transitions/{from_lang}-to-{to_lang}.md
 ```
 
-Setup Q2 only accepts a pair whose transition file exists and is
+Setup Q2 offers a cross-language port only to C/C++ + CUDA and C/C++ +
+Kokkos, and only when the pair's transition file exists and is
 `complete`. Stage A names follow the language column of the table
 above (Fortran → C++: `cpp/`, `{function}_cpp`, `{function}_cpp_host`,
 `USE_CPP_TRANSLATION`).

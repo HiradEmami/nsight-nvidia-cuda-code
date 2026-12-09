@@ -154,7 +154,8 @@ void compute_interaction_gpu(const double* dx, const double* h,
 `include_guard` and `_{framework}` suffix. See the framework
 `refactoring.md` addendum for a copy-paste snippet. Passing
 `.data()` passes the underlying buffer by pointer. The `_gpu`
-name above is a placeholder (`_cuda` or `_kokkos`).
+name above is a placeholder for the active pack's `_{framework}`
+suffix.
 
 ## Strided Block Refactor (Separated Loop Dimensions)
 
