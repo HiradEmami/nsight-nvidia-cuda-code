@@ -17,7 +17,6 @@ set -euo pipefail
 
 PREFIX=/opt/nsight-skill-dev
 HPCSDK=auto
-CUDA_MULTI=0
 WITH_KOKKOS=0
 KOKKOS_TAG=4.7.04
 SKIP_SMOKE=0
@@ -34,8 +33,6 @@ SOURCES=/etc/apt/sources.list.d/nvhpc.list
 declare -A DL_GB=([25.7]=5.58 [26.11]=5.62)
 declare -A INST_GB=([25.7]=18.22 [26.11]=16.02)
 declare -A BASE_CUDA=([25.7]=12 [26.11]=13)
-MULTI_DL_GB=6.72      # nvhpc-26-11-cuda-multi: adds CUDA 12.9
-MULTI_INST_GB=20.81
 
 usage() {
     cat <<'EOF'
@@ -48,9 +45,6 @@ Usage: install.sh --accept-nvidia-license [options]
                            HPC SDK release. auto (default) picks by GPU driver:
                            driver >= 580 -> 26.11 (CUDA 13.4)
                            driver <  580 -> 25.7  (CUDA 12.9)
-  --cuda-multi             With --hpcsdk 26.11 on a driver < 580: also install
-                           the CUDA 12.9 components (+6.7 GB download,
-                           +20.8 GB on disk).
   --with-kokkos            Also build Kokkos 4 with the CUDA backend into
                            $PREFIX/kokkos (about 10 minutes).
   --kokkos-tag <tag>       Kokkos release tag (default 4.7.04).
@@ -66,7 +60,6 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --accept-nvidia-license) ACCEPT_LICENSE=1 ;;
         --hpcsdk) HPCSDK="${2:?--hpcsdk needs a value}"; shift ;;
-        --cuda-multi) CUDA_MULTI=1 ;;
         --with-kokkos) WITH_KOKKOS=1 ;;
         --kokkos-tag) KOKKOS_TAG="${2:?--kokkos-tag needs a value}"; shift ;;
         --prefix) PREFIX="${2:?--prefix needs a value}"; shift ;;
@@ -102,6 +95,12 @@ case "$PREFIX" in
     /*/*) ;;
     *) die "--prefix must be an absolute path at least two levels deep (got '$PREFIX')." ;;
 esac
+# remove.sh deletes the whole prefix, so never adopt a directory that already
+# holds something this script did not put there.
+if [ -e "$PREFIX" ] && [ ! -f "$MARKER" ]; then
+    [ -d "$PREFIX" ] || die "--prefix $PREFIX exists and is not a directory."
+    [ -z "$(ls -A "$PREFIX")" ] || die "--prefix $PREFIX already exists and is not empty; pick a new or empty directory."
+fi
 
 IS_WSL=0
 if grep -qi microsoft /proc/version 2>/dev/null; then IS_WSL=1; fi
@@ -126,34 +125,20 @@ fi
 # release notes, "Minimum Required Driver Version").
 [ "$DRIVER_MAJOR" -ge 525 ] || die "Driver $DRIVER is older than 525: no supported CUDA 12 or 13 toolkit runs on it."
 WANT_CUDA="${BASE_CUDA[$HPCSDK]}"
-if [ "$CUDA_MULTI" -eq 1 ] && [ "$HPCSDK" != 26.11 ]; then
-    die "--cuda-multi is only useful with --hpcsdk 26.11."
-fi
 if [ "$WANT_CUDA" -eq 13 ] && [ "$DRIVER_MAJOR" -lt 580 ]; then
-    if [ "$CUDA_MULTI" -eq 1 ]; then
-        WANT_CUDA=12
-    else
-        die "HPC SDK $HPCSDK bundles CUDA 13, which needs driver >= 580; this machine has $DRIVER.
-       Either update the NVIDIA driver, use --hpcsdk 25.7, or add --cuda-multi."
-    fi
+    die "HPC SDK $HPCSDK bundles CUDA 13, which needs driver >= 580; this machine has $DRIVER.
+       Either update the NVIDIA driver or use --hpcsdk 25.7."
 fi
 
 PKG="nvhpc-${HPCSDK/./-}"
-PKGS=("$PKG")
 NEED_GB="$(awk -v d="${DL_GB[$HPCSDK]}" -v i="${INST_GB[$HPCSDK]}" 'BEGIN{printf "%.1f", d+i}')"
 DISK_GB="${INST_GB[$HPCSDK]}"
 DOWNLOAD_GB="${DL_GB[$HPCSDK]}"
-if [ "$CUDA_MULTI" -eq 1 ]; then
-    PKGS+=("$PKG-cuda-multi")
-    NEED_GB="$(awk -v n="$NEED_GB" -v d="$MULTI_DL_GB" -v i="$MULTI_INST_GB" 'BEGIN{printf "%.1f", n+d+i}')"
-    DISK_GB="$(awk -v a="$DISK_GB" -v b="$MULTI_INST_GB" 'BEGIN{printf "%.1f", a+b}')"
-    DOWNLOAD_GB="$(awk -v a="$DOWNLOAD_GB" -v b="$MULTI_DL_GB" 'BEGIN{printf "%.1f", a+b}')"
-fi
 AVAIL_GB="$(df -Pk / | awk 'NR==2{printf "%.1f", $4/1048576}')"
 
 say "  GPU:            $GPU_NAME (driver $DRIVER)"
 say "  Platform:       $(. /etc/os-release && echo "$PRETTY_NAME")$([ "$IS_WSL" -eq 1 ] && echo ' on WSL 2')"
-say "  HPC SDK:        $HPCSDK  (packages: ${PKGS[*]}; GPU builds use CUDA $WANT_CUDA.x)"
+say "  HPC SDK:        $HPCSDK  (package: $PKG; GPU builds use CUDA $WANT_CUDA.x)"
 say "  Download:       $DOWNLOAD_GB GB (deleted after install)"
 say "  On disk after:  $DISK_GB GB under /opt/nvidia/hpc_sdk"
 say "  Peak during:    $NEED_GB GB    Free on /: $AVAIL_GB GB"
@@ -194,17 +179,33 @@ fi
 
 # -------------------------------------------------------------------- state --
 
+record_pkgs() {   # merge what apt added since pkgs.before into pkgs.added
+    dpkg-query -W -f='${Package}\n' | LC_ALL=C sort -u | $SUDO tee "$STATE/pkgs.after" >/dev/null
+    LC_ALL=C comm -13 "$STATE/pkgs.before" "$STATE/pkgs.after" \
+        | LC_ALL=C sort -u - "$STATE/pkgs.added" | $SUDO tee "$STATE/pkgs.added.new" >/dev/null
+    $SUDO mv -f "$STATE/pkgs.added.new" "$STATE/pkgs.added"
+    $SUDO rm -f "$STATE/pkgs.after" "$STATE/pkgs.pending"
+}
+
 step "Record the starting state"
 run $SUDO mkdir -p "$STATE"
 run $SUDO touch "$MARKER"
 if [ "$DRY_RUN" -eq 0 ]; then
-    # Keep the first snapshot: a re-run must not forget what an earlier run added.
-    if [ ! -f "$STATE/pkgs.before" ]; then
-        dpkg-query -W -f='${Package}\n' | sort -u | $SUDO tee "$STATE/pkgs.before" >/dev/null
-        # remove.sh deletes /opt/nvidia/hpc_sdk only if this script created it.
-        [ -e /opt/nvidia/hpc_sdk ] || $SUDO touch "$STATE/hpc_root.created"
+    # A run that stopped before recording its packages (killed, or an older
+    # version of this script that failed in apt) left its snapshot behind:
+    # record against it before it is replaced.
+    if [ -f "$STATE/pkgs.before" ] && { [ ! -f "$STATE/pkgs.added" ] || [ -f "$STATE/pkgs.pending" ]; }; then
+        LC_ALL=C sort -u "$STATE/pkgs.before" | $SUDO tee "$STATE/pkgs.before.new" >/dev/null
+        $SUDO mv -f "$STATE/pkgs.before.new" "$STATE/pkgs.before"
+        $SUDO touch "$STATE/pkgs.added"
+        record_pkgs
     fi
-    $SUDO touch "$STATE/files.added"
+    # A fresh snapshot each run: packages installed by hand since the last run
+    # are not ours. What earlier runs added stays in pkgs.added.
+    dpkg-query -W -f='${Package}\n' | LC_ALL=C sort -u | $SUDO tee "$STATE/pkgs.before" >/dev/null
+    # remove.sh deletes /opt/nvidia/hpc_sdk only if this script created it.
+    [ -e /opt/nvidia/hpc_sdk ] || $SUDO touch "$STATE/hpc_root.created"
+    $SUDO touch "$STATE/files.added" "$STATE/pkgs.added"
 fi
 
 record_file() {   # remember a file this script created, for remove.sh
@@ -220,8 +221,13 @@ if [ -f "$KEYRING" ]; then
 else
     say "  \$ curl -fsSL $REPO_URL/DEB-GPG-KEY-NVIDIA-HPC-SDK | gpg --dearmor -o $KEYRING"
     if [ "$DRY_RUN" -eq 0 ]; then
-        curl -fsSL "$REPO_URL/DEB-GPG-KEY-NVIDIA-HPC-SDK" | $SUDO gpg --dearmor -o "$KEYRING"
+        # Build it aside and move it in whole: an interrupted download must not
+        # leave a broken keyring that a re-run would take as "already present".
         record_file "$KEYRING"
+        KEY_TMP="$($SUDO mktemp)"
+        curl -fsSL "$REPO_URL/DEB-GPG-KEY-NVIDIA-HPC-SDK" | $SUDO gpg --batch --yes --dearmor -o "$KEY_TMP"
+        $SUDO chmod 0644 "$KEY_TMP"
+        $SUDO mv -f "$KEY_TMP" "$KEYRING"
     fi
 fi
 if [ -f "$SOURCES" ]; then
@@ -237,19 +243,22 @@ run $SUDO apt-get update
 
 # ------------------------------------------------------------------ install --
 
-step "Install ${PKGS[*]} (this downloads $DOWNLOAD_GB GB)"
-run $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PKGS[@]}"
+step "Install $PKG (this downloads $DOWNLOAD_GB GB)"
+# If apt fails or is interrupted part-way, still record what it put on disk.
+# pkgs.pending covers a kill that skips the trap: the next run records then.
+if [ "$DRY_RUN" -eq 0 ]; then
+    $SUDO touch "$STATE/pkgs.pending"
+    trap record_pkgs EXIT
+fi
+run $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$PKG"
 
 step "Delete the downloaded packages from the apt cache"
 say "  \$ rm -f /var/cache/apt/archives/nvhpc-*.deb"
 if [ "$DRY_RUN" -eq 0 ]; then $SUDO rm -f /var/cache/apt/archives/nvhpc-*.deb; fi
 
 if [ "$DRY_RUN" -eq 0 ]; then
-    dpkg-query -W -f='${Package}\n' | sort -u > /tmp/nsight-pkgs.after
-    comm -13 "$STATE/pkgs.before" /tmp/nsight-pkgs.after \
-        | cat - "$STATE/pkgs.added" 2>/dev/null | sort -u > /tmp/nsight-pkgs.added || true
-    $SUDO cp /tmp/nsight-pkgs.added "$STATE/pkgs.added"
-    rm -f /tmp/nsight-pkgs.after /tmp/nsight-pkgs.added
+    record_pkgs
+    trap - EXIT
     say "  apt packages added by this script: $(tr '\n' ' ' < "$STATE/pkgs.added")"
 fi
 
@@ -258,16 +267,19 @@ fi
 step "Write $PREFIX/env.sh"
 SDK_ROOT="/opt/nvidia/hpc_sdk/Linux_x86_64/$HPCSDK"
 ENV_FILE="$PREFIX/env.sh"
+KOKKOS_CFG="$PREFIX/kokkos/lib/cmake/Kokkos/KokkosConfig.cmake"
 if [ "$DRY_RUN" -eq 1 ]; then
     say "  would locate nvc++, nvcc, compute-sanitizer and nsys under $SDK_ROOT"
     say "  and write their directories to PATH in $ENV_FILE"
 else
     [ -x "$SDK_ROOT/compilers/bin/nvc++" ] || die "nvc++ not found under $SDK_ROOT/compilers/bin after install."
-    CUDA_DIR="$(find "$SDK_ROOT/cuda" -maxdepth 1 -mindepth 1 -type d -name "${WANT_CUDA}.*" 2>/dev/null | sort -V | tail -1)"
+    # "|| true": find fails on a missing directory and head can make it die of
+    # SIGPIPE; under pipefail either would end the script before the message.
+    CUDA_DIR="$(find "$SDK_ROOT/cuda" -maxdepth 1 -mindepth 1 -type d -name "${WANT_CUDA}.*" 2>/dev/null | sort -V | tail -1 || true)"
     [ -n "$CUDA_DIR" ] || die "No CUDA $WANT_CUDA.x directory under $SDK_ROOT/cuda."
-    SAN="$(find "$CUDA_DIR" -type f -name compute-sanitizer 2>/dev/null | head -1)"
-    NSYS="$(find "$SDK_ROOT/profilers" -type f -name nsys -path '*/bin/*' 2>/dev/null | head -1)"
-    [ -n "$NSYS" ] || NSYS="$(find "$SDK_ROOT/profilers" -type f -name nsys 2>/dev/null | head -1)"
+    SAN="$(find "$CUDA_DIR" -type f -name compute-sanitizer 2>/dev/null | head -1 || true)"
+    NSYS="$(find "$SDK_ROOT/profilers" -type f -name nsys -path '*/bin/*' 2>/dev/null | head -1 || true)"
+    [ -n "$NSYS" ] || NSYS="$(find "$SDK_ROOT/profilers" -type f -name nsys 2>/dev/null | head -1 || true)"
 
     PATH_ADD="$SDK_ROOT/compilers/bin:$CUDA_DIR/bin"
     [ -n "$SAN" ] && PATH_ADD="$PATH_ADD:$(dirname "$SAN")"
@@ -278,10 +290,11 @@ else
         echo "# Use:  . $ENV_FILE"
         echo "export NVHPC_ROOT=\"$SDK_ROOT\""
         echo "export NSIGHT_SKILL_CUDA_DIR=\"$CUDA_DIR\""
-        # With two CUDA versions installed, pin the one the driver can run.
-        [ "$CUDA_MULTI" -eq 1 ] && echo "export NVHPC_CUDA_HOME=\"$CUDA_DIR\""
         echo "export PATH=\"$PATH_ADD:\$PATH\""
-        [ "$WITH_KOKKOS" -eq 1 ] && echo "export Kokkos_ROOT=\"$PREFIX/kokkos\""
+        # A Kokkos built by this run is added after the build succeeds.
+        if [ "$WITH_KOKKOS" -eq 1 ] && [ -f "$KOKKOS_CFG" ]; then
+            echo "export Kokkos_ROOT=\"$PREFIX/kokkos\""
+        fi
     } | $SUDO tee "$ENV_FILE" >/dev/null
     say "  wrote $ENV_FILE"
     [ -n "$SAN" ]  || say "  WARNING: compute-sanitizer not found under $CUDA_DIR"
@@ -292,31 +305,35 @@ fi
 
 # ------------------------------------------------------------------- kokkos --
 
+KOKKOS_FAIL=0
 if [ "$WITH_KOKKOS" -eq 1 ]; then
     step "Build Kokkos $KOKKOS_TAG (CUDA backend) into $PREFIX/kokkos"
     if [ "$DRY_RUN" -eq 1 ]; then
         say "  would clone https://github.com/kokkos/kokkos.git at $KOKKOS_TAG, configure with"
         say "  nvcc_wrapper, -DKokkos_ENABLE_CUDA=ON -DKokkos_ENABLE_SERIAL=ON, C++17, and install."
-    elif [ -f "$PREFIX/kokkos/lib/cmake/Kokkos/KokkosConfig.cmake" ]; then
+    elif [ -f "$KOKKOS_CFG" ]; then
         say "  already installed"
     else
         BUILD="$(mktemp -d)"
+        # Joined with &&: bash ignores set -e inside an if condition.
         if (
-            set -e
-            git clone --quiet --depth 1 --branch "$KOKKOS_TAG" https://github.com/kokkos/kokkos.git "$BUILD/kokkos"
+            git clone --quiet --depth 1 --branch "$KOKKOS_TAG" https://github.com/kokkos/kokkos.git "$BUILD/kokkos" &&
             cmake -S "$BUILD/kokkos" -B "$BUILD/build" \
                 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17 \
                 -DCMAKE_CXX_COMPILER="$BUILD/kokkos/bin/nvcc_wrapper" \
                 -DKokkos_ENABLE_CUDA=ON -DKokkos_ENABLE_SERIAL=ON \
-                -DCMAKE_INSTALL_PREFIX="$PREFIX/kokkos" > "$BUILD/configure.log" 2>&1
-            cmake --build "$BUILD/build" -j"$(nproc)" > "$BUILD/build.log" 2>&1
-            $SUDO cmake --install "$BUILD/build" > "$BUILD/install.log" 2>&1
+                -DCMAKE_INSTALL_PREFIX="$PREFIX/kokkos" > "$BUILD/configure.log" 2>&1 &&
+            cmake --build "$BUILD/build" -j"$(nproc)" > "$BUILD/build.log" 2>&1 &&
+            $SUDO cmake --install "$BUILD/build" > "$BUILD/install.log" 2>&1 &&
+            [ -f "$KOKKOS_CFG" ]
         ); then
             say "  installed"
             rm -rf "$BUILD"
+            echo "export Kokkos_ROOT=\"$PREFIX/kokkos\"" | $SUDO tee -a "$ENV_FILE" >/dev/null
         else
-            say "  WARNING: Kokkos build failed; the HPC SDK install is unaffected."
-            say "           Logs are kept in $BUILD"
+            KOKKOS_FAIL=1
+            say "  Kokkos build failed; the HPC SDK install is unaffected."
+            say "  Logs are kept in $BUILD"
         fi
     fi
 fi
@@ -380,7 +397,11 @@ say "  HPC SDK:   $(du -sh "$SDK_ROOT" 2>/dev/null | cut -f1) in $SDK_ROOT"
 say "  Prefix:    $(du -sh "$PREFIX" 2>/dev/null | cut -f1) in $PREFIX"
 say "  Load it:   . $ENV_FILE"
 say "  Remove it: bash dev/wsl-toolchain/remove.sh --yes"
+if [ "$KOKKOS_FAIL" -eq 1 ]; then
+    say "  The Kokkos build failed (logs in $BUILD); env.sh does not set Kokkos_ROOT."
+fi
 if [ "$SMOKE_FAIL" -gt 0 ]; then
     say "  $SMOKE_FAIL smoke check(s) failed: the packages are installed, but see the output above."
     exit 3
 fi
+[ "$KOKKOS_FAIL" -eq 0 ] || exit 4

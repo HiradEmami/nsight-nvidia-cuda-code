@@ -43,6 +43,16 @@ say()  { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+# True if dpkg has any package matching $1 on disk, fully installed or not
+# (unpacked, half-configured, ...); false for removed or unknown packages.
+pkg_present() {
+    local s
+    for s in $(dpkg-query -W -f='${db:Status-Status}\n' "$1" 2>/dev/null || true); do
+        case "$s" in not-installed|config-files) ;; *) return 0 ;; esac
+    done
+    return 1
+}
+
 case "$PREFIX" in
     /*/*) ;;
     *) die "--prefix must be an absolute path at least two levels deep (got '$PREFIX')." ;;
@@ -60,10 +70,26 @@ if [ -f "$STATE/pkgs.added" ]; then
     while IFS= read -r p; do
         [ -n "$p" ] || continue
         # Purge only what is still installed.
-        if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed'; then
-            PKGS+=("$p")
-        fi
+        if pkg_present "$p"; then PKGS+=("$p"); fi
     done < "$STATE/pkgs.added"
+fi
+
+# apt also removes every package that depends on the ones purged. Ask it what
+# it would really remove, and refuse if that reaches beyond pkgs.added.
+if [ "${#PKGS[@]}" -gt 0 ]; then
+    SIM="$(apt-get -s purge "${PKGS[@]}" 2>&1)" \
+        || die "apt-get -s purge failed, so the removal cannot be checked:
+$SIM"
+    EXTRA=()
+    while read -r verb p _; do
+        case "$verb" in Purg|Remv) ;; *) continue ;; esac
+        grep -qxF "$p" "$STATE/pkgs.added" || EXTRA+=("$p")
+    done <<< "$SIM"
+    if [ "${#EXTRA[@]}" -gt 0 ]; then
+        die "Purging these packages would also remove packages install.sh did not add:
+$(printf '    %s\n' "${EXTRA[@]}")
+       Nothing was removed. Remove those yourself first, or purge by hand."
+    fi
 fi
 
 FILES=()
@@ -81,7 +107,7 @@ fi
 PREFIX_SIZE="$(du -sh "$PREFIX" 2>/dev/null | cut -f1)"
 
 step "Removal plan"
-say "  apt packages to purge (${#PKGS[@]}, about $PKG_GB GB):"
+say "  apt packages to purge (${#PKGS[@]}, about $PKG_GB GB; checked with apt-get -s purge):"
 if [ "${#PKGS[@]}" -gt 0 ]; then printf '    %s\n' "${PKGS[@]}"; else say "    (none)"; fi
 say "  files to delete:"
 if [ "${#FILES[@]}" -gt 0 ]; then printf '    %s\n' "${FILES[@]}"; else say "    (none)"; fi
@@ -126,7 +152,7 @@ fi
 step "Delete leftovers"
 if [ ! -f "$STATE/hpc_root.created" ]; then
     say "  keeping $HPC_ROOT: it existed before install.sh ran"
-elif dpkg-query -W -f='${Package} ${Status}\n' 'nvhpc*' 2>/dev/null | grep -q 'install ok installed'; then
+elif pkg_present 'nvhpc*'; then
     say "  keeping $HPC_ROOT: another nvhpc package is still installed"
 elif [ -d "$HPC_ROOT" ]; then
     say "  rm -rf $HPC_ROOT"
