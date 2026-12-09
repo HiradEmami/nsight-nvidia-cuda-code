@@ -12,6 +12,8 @@
 # From Windows (repo root, PowerShell):
 #   wsl -d Ubuntu -u root -- bash dev/wsl-toolchain/install.sh --dry-run
 #   wsl -d Ubuntu -u root -- bash dev/wsl-toolchain/install.sh --accept-nvidia-license
+# compute-sanitizer under WSL also needs, once, from an elevated PowerShell:
+#   powershell -ExecutionPolicy Bypass -File dev\wsl-toolchain\sanitizer-debug-interface.ps1 -Enable
 
 set -euo pipefail
 
@@ -277,9 +279,12 @@ else
     # SIGPIPE; under pipefail either would end the script before the message.
     CUDA_DIR="$(find "$SDK_ROOT/cuda" -maxdepth 1 -mindepth 1 -type d -name "${WANT_CUDA}.*" 2>/dev/null | sort -V | tail -1 || true)"
     [ -n "$CUDA_DIR" ] || die "No CUDA $WANT_CUDA.x directory under $SDK_ROOT/cuda."
-    SAN="$(find "$CUDA_DIR" -type f -name compute-sanitizer 2>/dev/null | head -1 || true)"
-    NSYS="$(find "$SDK_ROOT/profilers" -type f -name nsys -path '*/bin/*' 2>/dev/null | head -1 || true)"
-    [ -n "$NSYS" ] || NSYS="$(find "$SDK_ROOT/profilers" -type f -name nsys 2>/dev/null | head -1 || true)"
+    SAN="$CUDA_DIR/compute-sanitizer/compute-sanitizer"
+    [ -x "$SAN" ] || SAN="$(find "$CUDA_DIR" -type f -name compute-sanitizer 2>/dev/null | head -1 || true)"
+    # Nsight Compute ships a different nsys of its own: take Nsight Systems' only.
+    # Its bin/nsys is a symlink, which a "find -type f" would skip.
+    NSYS="$SDK_ROOT/profilers/Nsight_Systems/bin/nsys"
+    [ -x "$NSYS" ] || NSYS="$(find "$SDK_ROOT/profilers/Nsight_Systems" -type f -name nsys 2>/dev/null | head -1 || true)"
 
     PATH_ADD="$SDK_ROOT/compilers/bin:$CUDA_DIR/bin"
     [ -n "$SAN" ] && PATH_ADD="$PATH_ADD:$(dirname "$SAN")"
@@ -381,6 +386,12 @@ EOF
         check "OpenACC program runs on the GPU" "$SMOKE_DIR/smoke"
         check "compute-sanitizer reports 0 errors" \
             bash -c "compute-sanitizer '$SMOKE_DIR/smoke' 2>&1 | tee /dev/stderr | grep -q 'ERROR SUMMARY: 0 errors'"
+        if grep -q 'WDDM debugger interface' "$SMOKE_DIR/last.log"; then
+            say "           Hint: on WSL the sanitizer needs Windows' GPU debugger interface."
+            say '           From an elevated PowerShell at the repo root, run'
+            say '             powershell -ExecutionPolicy Bypass -File dev\wsl-toolchain\sanitizer-debug-interface.ps1 -Enable'
+            say '           then re-run install.sh.'
+        fi
         check "nsys found"       nsys --version
         rm -rf "$SMOKE_DIR"
     fi

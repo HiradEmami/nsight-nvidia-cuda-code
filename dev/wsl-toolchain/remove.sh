@@ -173,4 +173,5 @@ if grep -qi microsoft /proc/version 2>/dev/null; then
     say "  to get it back, one way from PowerShell is:"
     say "      wsl --shutdown                        # stops every distro, Docker Desktop included"
     say "      wsl --manage <distro> --set-sparse true"
+    say "  If you ran sanitizer-debug-interface.ps1 -Enable, its -Disable turns the GPU debugger interface off."
 fi
