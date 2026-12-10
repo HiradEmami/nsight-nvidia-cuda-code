@@ -151,7 +151,7 @@ first build of each configuration, confirm:
 ```bash
 # Which compiler actually ran (one count per compile or link command),
 # and did the guard reach it?
-make -n 2>&1 | sed 's/^.*&& //' | awk '{print $1}' | sed 's|.*/||' | grep -xE 'nvcc|nvc\+\+|nvc|nvfortran|gfortran|g\+\+|gcc' | sort | uniq -c
+make -n 2>&1 | sed 's/^.*&& //' | awk '{print $1}' | sed 's|.*/||' | grep -xE 'nvcc|nvcc_wrapper|nvc\+\+|nvc|nvfortran|gfortran|g\+\+|gcc' | sort | uniq -c
 make -n 2>&1 | grep -c -- -DUSE_{FRAMEWORK}    # expect > 0 on the GPU path
 
 # Did objects land in the configuration-specific tree?

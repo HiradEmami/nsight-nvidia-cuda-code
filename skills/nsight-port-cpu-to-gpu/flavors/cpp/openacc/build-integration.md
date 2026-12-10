@@ -176,7 +176,7 @@ endif
 # per project directory in INCLUDES: {parent}/*.hpp {parent}/*.h {parent}/openacc/*.hpp
 # openacc/test/*.hpp; sources at the source root ({parent} = .) give
 # *.hpp *.h openacc/*.hpp openacc/test/*.hpp.
-HDRS     := $(wildcard src/*/*.hpp src/*/*.h src/*/openacc/*.hpp openacc/test/*.hpp) \
+HDRS     := $(wildcard src/physics/*.hpp src/physics/*.h src/physics/openacc/*.hpp openacc/test/*.hpp) \
             Makefile
 
 ifeq ($(USE_OPENACC),1)

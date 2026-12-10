@@ -221,7 +221,7 @@ endif
 # per project directory in INCLUDES: {parent}/*.hpp {parent}/*.h {parent}/openmp/*.hpp
 # openmp/test/*.hpp; sources at the source root ({parent} = .) give
 # *.hpp *.h openmp/*.hpp openmp/test/*.hpp.
-HDRS     := $(wildcard src/*/*.hpp src/*/*.h src/*/openmp/*.hpp openmp/test/*.hpp) \
+HDRS     := $(wildcard src/physics/*.hpp src/physics/*.h src/physics/openmp/*.hpp openmp/test/*.hpp) \
             Makefile
 
 ifeq ($(USE_OPENMP),1)

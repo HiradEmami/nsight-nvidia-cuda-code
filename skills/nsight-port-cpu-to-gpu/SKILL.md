@@ -301,8 +301,9 @@ starting.
    scripts/gpu-check.sh {to_lang}-{framework}
    scripts/profile-check.sh {to_lang}-{framework}
    ```
-   A C project may add a compiler argument to `gpu-check.sh`
-   (setup-guide.md, "GPU Environment Check").
+   A C project whose pack's `translation.md` has a section "C sources"
+   passes that section's C compiler (`nvc`) to `gpu-check.sh` as a second
+   argument (setup-guide.md, "GPU Environment Check").
 4. **Git repo**, **`.nsight-ai-port/`**, scripts, **env.sh**, baseline
 5. **Git commit** `.nsight-ai-port/`
 
