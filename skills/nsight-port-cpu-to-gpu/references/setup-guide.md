@@ -403,7 +403,13 @@ correctness configurations need two different *builds*, and every later
 round pays that cost. Promoting it to a command-line argument or
 environment variable lets one build serve both — a small refactor at setup
 that removes a recurring tax. Propose it when you find a compile-time
-size.
+size. Once the user approves, keep this order: capture the golden
+reference from the untouched program first (see "Golden references"
+below); then make the change, with the shipped value as the default, so
+a run without the new setting behaves as before; re-run the correctness
+gate against that gold; then commit the change on its own, staged by
+path (`git commit -m "setup: make <size> a runtime setting"`), before
+the [Baseline Test](#baseline-test).
 
 Record the measured wall time in `notes` either way. Round 0
 re-checks profileability (see

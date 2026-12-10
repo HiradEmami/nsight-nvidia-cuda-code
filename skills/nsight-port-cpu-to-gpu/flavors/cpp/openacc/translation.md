@@ -20,7 +20,7 @@ Names used below:
 
 | Name | Meaning |
 |------|---------|
-| `{parent}` | directory of the original source file, relative to `$NSIGHT_AI_PORT_SOURCE_DIR` |
+| `{parent}` | directory of the original source file, relative to `$NSIGHT_AI_PORT_SOURCE_DIR`. For a file at the source root it is `.`: paths drop the `{parent}/` prefix (`openacc/{function}_openacc.cpp`), `-I{parent}` is `-I.`, and that one `openacc/` also holds the port's `openacc/test/compare_field.hpp` |
 | `{function}` | the plan entry's function name |
 | `$NSIGHT_AI_PORT_SOURCE_DIR`, `$NSIGHT_AI_PORT_BUILD_DIR` | set by `.nsight-ai-port/env.sh` |
 | `$SKILL_DIR` | the directory holding this skill's `SKILL.md` |
@@ -94,14 +94,23 @@ Key points:
 ## Phase 4a: Build System Exploration
 
 Wire the GPU build once, the first time a phase needs a `USE_OPENACC=1`
-build (Phase 3 when the plan has device utilities, otherwise here):
-follow [build-integration.md](build-integration.md) from "Build Notes
-to Capture" through "Correctness and performance scripts". It writes
+build (Phase 3 when the plan has device utilities, otherwise here).
+The build file tells whether that has happened; `build_notes.txt` does
+not, since setup writes it before any wiring. From the source root,
+with the project's top-level build file:
+
+```bash
+cat Makefile CMakeLists.txt 2>/dev/null | grep -q -e '-acc=gpu' && echo wired || echo "not wired"
+```
+
+`not wired`: follow [build-integration.md](build-integration.md) from
+"Build Notes to Capture" through "Correctness and performance scripts",
+with `ACC_SRCS` and `TESTS` empty, and commit that change on its own
+once the CPU build and run pass. `wired`: read
 `.nsight-ai-port/build_notes.txt`.
 
-If `build_notes.txt` already exists, read it, then add this function to
-the build: its `{function}_openacc.cpp` to the GPU-only source list and
-its test to the test list (see
+Then add this function to the build: its `{function}_openacc.cpp` to the
+GPU-only source list and its test to the test list (see
 [Adding a translated function](build-integration.md#adding-a-translated-function)).
 
 ## Phase 4b: Scaffold Test Harness

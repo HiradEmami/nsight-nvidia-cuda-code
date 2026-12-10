@@ -74,11 +74,33 @@ The `-gpu=ccXY` values `nvc++` 25.7 accepts are 35 50 60 61 70 75 80
 
 ## Make Patterns
 
+Both build patterns put every object and binary under
+`$NSIGHT_AI_PORT_BUILD_DIR/cpu` and `/gpu`, outside the source files.
+When setup left `NSIGHT_AI_PORT_BUILD_DIR` out of
+`.nsight-ai-port/env.sh` or set it to the source directory (an
+in-source build), point it at `build/` under the source root before
+wiring, from the source root:
+
+```bash
+unset NSIGHT_AI_PORT_BUILD_DIR; source .nsight-ai-port/env.sh
+if [ -z "$NSIGHT_AI_PORT_BUILD_DIR" ] || [ "$NSIGHT_AI_PORT_BUILD_DIR" = "$NSIGHT_AI_PORT_SOURCE_DIR" ]; then
+  sed -i '/NSIGHT_AI_PORT_BUILD_DIR/d' .nsight-ai-port/env.sh
+  echo 'export NSIGHT_AI_PORT_BUILD_DIR="$NSIGHT_AI_PORT_SOURCE_DIR/build"' >> .nsight-ai-port/env.sh
+fi
+source .nsight-ai-port/env.sh && echo "$NSIGHT_AI_PORT_BUILD_DIR"
+```
+
+`build/` stays untracked: every commit in this pack stages by path.
+
 This Makefile shape replaces an in-source, single-configuration build.
 It is complete for a project with `src/main.cpp` (holding `main()`),
 `src/physics/solver.{cpp,hpp}` (holding the target `compute_kernel`),
 one translated function and its test. Keep the project's own targets and
-variables; change what this shape needs:
+variables; change what this shape needs. A target that names the
+in-source layout (`clean: rm -f *.o $(EXEC)`, `run: ./$(EXEC)`) is
+rewritten for the configuration's tree, as at the end of the shape:
+`clean` removes only the tree of the configuration it is called with,
+and no build script calls it.
 
 ```makefile
 # The ONE variable that must come from the environment. `?=` on purpose.
@@ -160,11 +182,19 @@ $(OBJDIR)/%.o: %.cpp $(HDRS)
 $(OBJDIR)/%.o: %.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+
+# The project's own run and clean targets, rewritten for the trees.
+.PHONY: run clean
+run: $(BINDIR)/myproj
+	$(BINDIR)/myproj
+clean:
+	rm -rf $(BINDIR)
 ```
 
 - Wiring the build before any function or utility is translated
   (Phase 3, or 4a)? Leave `ACC_SRCS` and `TESTS` empty: their sources do
   not exist yet. Device-utils Step 5 and Phase 4b step 5 add the entries.
+- A project with no `run` or `clean` target leaves those lines out.
 - A project without C sources keeps the `CC` / `CFLAGS` lines and the
   `%.c` rule; they are unused. A C source called from C++ needs
   `extern "C"` on its declaration in the C++ code.
@@ -386,11 +416,21 @@ another, with the user's approval:
    `download` line in `managed`.
 6. For every function with `phases.accelerate: true`, re-run Phase 4c
    steps 4 and 5 (`-Minfo=accel`, lint), Phase 4d's verify, and Phase
-   4e's dual-path verification. The `phases` flags and `status` stay as
-   they are when all of it passes.
+   4e's dual-path verification.
 7. Append `memory-mode: <old> -> <new>` to `progress.json:notes`, then
    commit the config, the build file, the rewritten files and the port
    state with `git commit -m "memory mode: <old> -> <new>"`.
+8. Set `progress.json:last_working_commit` to that commit's SHA, as
+   after a Phase 4e commit. Every `status` field (top level, problems,
+   functions) and every `phases` flag stays as it is. Phase 5 is not
+   re-run as part of the change: on a port under way, the round's own
+   Phase 5 measures the new mode; on a finished port, build and time
+   one GPU run of each problem's performance pair (single mode:
+   `USE_OPENACC=1 bash .nsight-ai-port/build_performance.sh`, then
+   `time USE_OPENACC=1 bash .nsight-ai-port/run_performance.sh`), append
+   `memory-mode: <new>: <problem id>: performance run <seconds> s` to
+   `progress.json:notes`, and report it to the user. Profiling the new
+   mode is a new run of the skill, which only the user starts.
 
 ## Compute Sanitizer attribution
 

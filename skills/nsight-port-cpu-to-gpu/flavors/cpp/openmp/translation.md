@@ -21,8 +21,9 @@ Names used below:
 
 | Name | Meaning |
 |------|---------|
-| `{parent}` | directory of the original source file, relative to `$NSIGHT_AI_PORT_SOURCE_DIR` |
+| `{parent}` | directory of the original source file, relative to `$NSIGHT_AI_PORT_SOURCE_DIR`. For a file at the source root it is `.`: paths drop the `{parent}/` prefix (`openmp/{function}_openmp.cpp`), `-I{parent}` is `-I.`, and that one `openmp/` also holds the port's `openmp/test/compare_field.hpp` |
 | `{function}` | the plan entry's function name |
+| `USE_OPENMP` in an `#ifdef`, a `-D` define or a build-file variable | `config.json:include_guard`, if the guard-name check in build-integration.md gave it another name; `USE_OPENMP=1` in front of a script never changes |
 | `$NSIGHT_AI_PORT_SOURCE_DIR`, `$NSIGHT_AI_PORT_BUILD_DIR` | set by `.nsight-ai-port/env.sh` |
 | `$SKILL_DIR` | the directory holding this skill's `SKILL.md` |
 
@@ -77,6 +78,25 @@ project_root/
 └── Makefile
 ```
 
+A source file at the root (`{parent}` is `.`), for example `solver.cpp`
+called from `main.cpp`, shares the root `openmp/` with the harness:
+
+```text
+project_root/
+├── solver.cpp                              ← original
+├── solver.hpp
+├── main.cpp                                ← call site: #include "openmp/compute_kernel_openmp.hpp"
+├── openmp/
+│   ├── compute_kernel_openmp.cpp
+│   ├── compute_kernel_openmp.hpp
+│   ├── device_utils.hpp                    ← when solver.cpp holds host utils
+│   └── test/
+│       ├── compare_field.hpp               ← one per port
+│       ├── test_compute_kernel/test_compute_kernel.cpp
+│       └── test_device_utils/test_device_utils.cpp
+└── Makefile                                ← INCLUDES := -I. -Iopenmp -Iopenmp/test
+```
+
 Key points:
 - **`openmp/` is per source directory**, not one global tree.
 - **One translated function per `{function}_openmp.{cpp,hpp}` pair** —
@@ -95,14 +115,23 @@ Key points:
 ## Phase 4a: Build System Exploration
 
 Wire the GPU build once, the first time a phase needs a `USE_OPENMP=1`
-build (Phase 3 when the plan has device utilities, otherwise here):
-follow [build-integration.md](build-integration.md) from "Build Notes
-to Capture" through "Correctness and performance scripts". It writes
+build (Phase 3 when the plan has device utilities, otherwise here).
+The build file tells whether that has happened; `build_notes.txt` does
+not, since setup writes it before any wiring. From the source root,
+with the project's top-level build file:
+
+```bash
+cat Makefile CMakeLists.txt 2>/dev/null | grep -q -e '-mp=gpu' && echo wired || echo "not wired"
+```
+
+`not wired`: follow [build-integration.md](build-integration.md) from
+"Build Notes to Capture" through "Correctness and performance scripts",
+with `OMP_SRCS` and `TESTS` empty, and commit that change on its own
+once the CPU build and run pass. `wired`: read
 `.nsight-ai-port/build_notes.txt`.
 
-If `build_notes.txt` already exists, read it, then add this function to
-the build: its `{function}_openmp.cpp` to the GPU-only source list and
-its test to the test list (see
+Then add this function to the build: its `{function}_openmp.cpp` to the
+GPU-only source list and its test to the test list (see
 [Adding a translated function](build-integration.md#adding-a-translated-function)).
 
 ## Phase 4b: Scaffold Test Harness
@@ -503,7 +532,12 @@ the reasoning in `progress.json`.
 ```bash
 source .nsight-ai-port/env.sh && \
   USE_OPENMP=1 bash .nsight-ai-port/build_correctness.sh
-OMP_TARGET_OFFLOAD=MANDATORY NVCOMPILER_ACC_NOTIFY=1 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
+V="$NSIGHT_AI_PORT_BUILD_DIR/gpu/verify_{function}.txt"
+OMP_TARGET_OFFLOAD=MANDATORY NVCOMPILER_ACC_NOTIFY=1 \
+  "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" > "$V" 2>&1; echo "exit $?"
+grep -c 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}' "$V"         # marker: 1
+grep -c 'launch CUDA kernel file=.*/{function}_openmp.cpp' "$V"  # launches: 1 or more
+grep -E 'VERIFICATION|TEST' "$V"                                 # every label PASSED
 ```
 
 `NVCOMPILER_ACC_NOTIFY=1` makes the `nvc++` runtime print one `launch
@@ -531,10 +565,10 @@ else
 fi
 ```
 
-The first run must print the `NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}`
-marker, at least one `launch CUDA kernel` line naming
-`{function}_openmp`'s file, and `VERIFICATION PASSED` for every label.
-The launch line is the proof that the region ran on the GPU: a target
+The first run must print `exit 0`, the marker count `1`, a launch
+count of `1` or more, `VERIFICATION PASSED` for every label and
+`TEST PASSED`. A launch count of `0` fails the phase. The launch line is
+the proof that the region ran on the GPU: a target
 region that falls back to the host (a file built with `-mp` or
 `-fopenmp` instead of `-mp=gpu`, or offload disabled) computes the same
 numbers, prints the marker and passes the comparison. No `launch CUDA
@@ -624,12 +658,18 @@ If the call site sits inside a loop:
    GPU program:
    ```bash
    source .nsight-ai-port/env.sh
-   NVCOMPILER_ACC_NOTIFY=2 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/myproj" 2>&1 | grep -cE 'upload|download'
+   N="$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_program.txt"
+   OMP_TARGET_OFFLOAD=MANDATORY NVCOMPILER_ACC_NOTIFY=3 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/myproj" > "$N" 2>&1
+   grep -cE 'upload|download' "$N"         # transfers
+   grep -c 'launch CUDA kernel' "$N"       # launches: 1 or more
    ```
    with the project's program and arguments, as `run_correctness.sh`
-   runs it, in place of `myproj`. `managed` / `unified`: `0`.
-   `separate`: a count that does not grow with the iteration count;
-   run it again on a shorter case to confirm, when the program has one.
+   runs it, in place of `myproj` (`NVCOMPILER_ACC_NOTIFY=3` prints both
+   launches and transfers). A launch count of `0` fails the check:
+   the regions ran on the host, and a host run moves nothing.
+   Transfers, `managed` / `unified`: `0`. `separate`: a count that does
+   not grow with the iteration count; run it again on a shorter case to
+   confirm, when the program has one.
 4. Commit the caller and the port state:
    ```bash
    git add -- src/physics/solver.cpp .nsight-ai-port
@@ -657,9 +697,15 @@ source .nsight-ai-port/env.sh && bash .nsight-ai-port/run_correctness.sh
 source .nsight-ai-port/env.sh && \
   USE_OPENMP=1 bash .nsight-ai-port/build_correctness.sh
 
-# 4. GPU run — check for execution marker in output
+# 4. GPU run — marker and launch lines, from the program's stdout
+#    (run_stdout.txt, as the run script writes it) and the script's output
 source .nsight-ai-port/env.sh && \
-  USE_OPENMP=1 bash .nsight-ai-port/run_correctness.sh
+  OMP_TARGET_OFFLOAD=MANDATORY NVCOMPILER_ACC_NOTIFY=1 USE_OPENMP=1 \
+  bash .nsight-ai-port/run_correctness.sh > "$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_run.txt" 2>&1; echo "exit $?"
+cat run_stdout.txt "$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_run.txt" | \
+  grep -c 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}'               # marker: 1
+cat run_stdout.txt "$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_run.txt" | \
+  grep -c 'launch CUDA kernel file=.*/{function}_openmp.cpp'        # launches: 1 or more
 
 # 5. Standalone test
 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
@@ -668,10 +714,12 @@ source .nsight-ai-port/env.sh && \
 Then the sanitizer check of Phase 4d, unless `progress.json:notes`
 already records `sanitizer: not run` for this machine.
 
-Step 4: check stdout for `NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}`.
-If it is missing, the GPU path did not execute: `-DUSE_OPENMP` did not
-reach the file with the call site, or the run script ran the CPU
-binary (see the verification guide).
+Step 4 must print `exit 0` (the run script's gold comparison passed), a
+marker count of `1` and a launch count of `1` or more. Marker
+`0`: the GPU path did not execute: `-DUSE_OPENMP` did not reach the
+file with the call site, or the run script ran the CPU binary (see the
+verification guide). Marker `1` with launches `0`: the translated
+function ran on the host; see the launch-line paragraph of Phase 4d.
 
 ### Commit and update progress
 

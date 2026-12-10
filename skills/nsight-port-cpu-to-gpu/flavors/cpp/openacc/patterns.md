@@ -268,8 +268,9 @@ nvaccelinfo | grep 'Concurrent Managed Memory'
 `No` (the WSL 2 test machine reports it) means the host and the GPU
 cannot use managed memory at the same time, and every compute region
 pays a fixed cost whatever the host touches: on the test machine about
-4 ms per region at any array size, so the
-fixture took 130 s on 32768 steps against 3 s on the CPU, and the
+4 ms per region at any array size, so a 1-D advection program (one
+timestep loop that calls the kernel on 32768 cells, then copies
+`u = u_new`) took 130 s for 32768 steps against 3 s on the CPU, and the
 device copy below doubled the regions and the time. There, skip the
 steps below, write the deferral line (see Rules) with the reason
 `managed memory without concurrent access`, and tell the user at the
@@ -308,7 +309,8 @@ branch of the call-site guard:
    statement runs on **every** iteration, the data cannot stay on the
    device: leave the loop as it is and record the deferral (below).
 
-The fixture shape, `separate`, with the CPU branch kept as written:
+That advection program's loop, `separate`, with the CPU branch kept as
+written:
 
 ```cpp
   double* u_p = u.data();

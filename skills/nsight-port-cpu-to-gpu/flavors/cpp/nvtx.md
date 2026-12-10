@@ -94,8 +94,7 @@ then `source .nsight-ai-port/env.sh` and run the probe again: every
 compiler must now print `found`. Add `-I$NSIGHT_AI_PORT_NVTX_INC` to
 the compile flags of both build paths (`$(NSIGHT_AI_PORT_NVTX_INC)` in Make,
 `$ENV{NSIGHT_AI_PORT_NVTX_INC}` in CMake), only when it is set. The
-build patterns of the C/C++ + OpenACC and C/C++ + OpenMP offload packs
-already carry that line. If no
+C/C++ directive packs' build patterns already carry that line. If no
 directory prints, use the C API fallback below.
 
 ### Manual push/pop (C API fallback)
