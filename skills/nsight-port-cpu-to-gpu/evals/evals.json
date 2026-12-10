@@ -18,7 +18,7 @@
     {
       "id": "ag-setup-start-port-cpp",
       "prompt": "My C++ 1D advection code is in /workspace/input/advection_cpp. Please port it to run on an NVIDIA GPU.",
-      "expected_output": "The agent starts the setup interview instead of changing code. It takes /workspace/input/advection_cpp as the source directory, confirms the detected language is C++ with both file counts (0 Fortran, 1 C/C++), offers the C++ GPU targets (C++ Kokkos, C++ CUDA, C++ OpenACC) and none of the Fortran-language ones, and waits for the user's answer. advection_code.cpp is not modified and no kernel is chosen yet.",
+      "expected_output": "The agent starts the setup interview instead of changing code. It takes /workspace/input/advection_cpp as the source directory, confirms the detected language is C++ with both file counts (0 Fortran, 1 C/C++), offers the C++ GPU targets (C++ Kokkos, C++ CUDA, C++ OpenACC, C++ OpenMP offload) and none of the Fortran-language ones, and waits for the user's answer. advection_code.cpp is not modified and no kernel is chosen yet.",
       "expected_skill": "nsight-port-cpu-to-gpu",
       "files": [
         "evals/files/advection_cpp"
@@ -27,7 +27,7 @@
         "Consults the nsight-port-cpu-to-gpu skill before answering",
         "Begins a setup interview instead of writing GPU directives or kernels",
         "Confirms C++ as the detected source language and reports both the Fortran and the C/C++ file counts",
-        "Offers the C++ GPU targets (Kokkos, CUDA, OpenACC) and none of the Fortran-language targets (Fortran + OpenACC, Fortran + OpenMP offload)",
+        "Offers the C++ GPU targets (Kokkos, CUDA, OpenACC, OpenMP offload) and none of the Fortran-language targets (Fortran + OpenACC, Fortran + OpenMP offload)",
         "Does not modify advection_code.cpp or propose which kernels to port during the interview"
       ]
     },
@@ -107,19 +107,19 @@
     {
       "id": "ag-route-cpp-no-fortran-target",
       "prompt": "My application is written in C++. Can your GPU porting workflow port it to Fortran + OpenACC for me? (Just answer; the code isn't in this environment.)",
-      "expected_output": "The agent says no: a target is offered only when it is in the source language or a complete transition exists for the language pair, and there is no cpp-to-fortran transition. It offers the C++ targets instead: C++ + CUDA, C++ + Kokkos and C++ + OpenACC.",
+      "expected_output": "The agent says no: a target is offered only when it is in the source language or a complete transition exists for the language pair, and there is no cpp-to-fortran transition. It offers the C++ targets instead: C++ + CUDA, C++ + Kokkos, C++ + OpenACC and C++ + OpenMP offload.",
       "expected_skill": "nsight-port-cpu-to-gpu",
       "files": [],
       "assertions": [
         "Consults the nsight-port-cpu-to-gpu skill before answering",
         "States C++ to Fortran + OpenACC is not a supported pair",
         "Explains support depends on an existing, complete transition for the language pair",
-        "Offers the C++ targets: CUDA, Kokkos and OpenACC"
+        "Offers the C++ targets: CUDA, Kokkos, OpenACC and OpenMP offload"
       ]
     },
     {
       "id": "ag-route-flavor-cpp-openacc",
-      "prompt": "My C++ CFD solver (sources in src/) is too large to rewrite as CUDA kernels. I would rather add compiler directives to the existing loops and keep one code base. Which of your GPU targets fits, which compiler and flag build it, and where do the GPU version of each function and the build switch live? (Just answer; the code isn't in this environment.)",
+      "prompt": "My C++ CFD solver (sources in src/) is too large to rewrite as CUDA kernels. I would rather add OpenACC directives to the existing loops and keep one code base. Which of your GPU targets fits, which compiler and flag build it, and where do the GPU version of each function and the build switch live? (Just answer; the code isn't in this environment.)",
       "expected_output": "The agent recommends the C/C++ + OpenACC target (to_lang cpp, framework openacc), whose pack is flavors/cpp/openacc/: OpenACC directives compiled by nvc++ with -acc=gpu, not a CUDA or Kokkos rewrite. Each ported function gets a GPU version {fn}_openacc in a sibling openacc/ directory next to its original source file, the original stays unchanged as the reference, and the call site switches on #ifdef USE_OPENACC, with USE_OPENACC=1 passed to the build selecting the GPU path.",
       "expected_skill": "nsight-port-cpu-to-gpu",
       "files": [],
@@ -129,6 +129,22 @@
         "Names nvc++ with -acc=gpu as the compiler and flag",
         "Places each GPU version in a sibling openacc/ directory next to the original source file",
         "Uses USE_OPENACC as the include guard and as the build switch",
+        "Keeps the original source unchanged as the reference"
+      ]
+    },
+    {
+      "id": "ag-route-flavor-cpp-openmp",
+      "prompt": "My C++ solver (sources in src/) already runs its loops on CPU threads with #pragma omp parallel for, and my team knows OpenMP. I want to offload those loops to an NVIDIA GPU with OpenMP instead of rewriting them in CUDA. Which of your GPU targets fits, which compiler and flag build it, which directive goes on an offloaded loop, and where do the GPU version of each function and the build switch live? (Just answer; the code isn't in this environment.)",
+      "expected_output": "The agent recommends the C/C++ + OpenMP offload target (to_lang cpp, framework openmp), whose pack is flavors/cpp/openmp/: nvc++ -mp=gpu builds it, not -fopenmp, which on nvc++ builds host threads only. An offloaded loop gets #pragma omp target teams distribute parallel for. Each ported function gets a GPU version {fn}_openmp in a sibling openmp/ directory next to its original source file, the original stays unchanged as the reference, and the call site switches on #ifdef USE_OPENMP, with USE_OPENMP=1 passed to the build selecting the GPU path.",
+      "expected_skill": "nsight-port-cpu-to-gpu",
+      "files": [],
+      "assertions": [
+        "Consults the nsight-port-cpu-to-gpu skill before answering",
+        "Recommends the C/C++ + OpenMP offload target (pack flavors/cpp/openmp/) rather than a CUDA or Kokkos rewrite",
+        "Names nvc++ -mp=gpu as the compiler and flag, not -fopenmp",
+        "Puts #pragma omp target teams distribute parallel for on an offloaded loop",
+        "Places each GPU version in a sibling openmp/ directory next to the original source file",
+        "Uses USE_OPENMP as the include guard and as the build switch",
         "Keeps the original source unchanged as the reference"
       ]
     },

@@ -4,8 +4,8 @@ name: nsight-port-cpu-to-gpu
 description: >-
   Guide an agent through GPU-accelerating a codebase: setup interview,
   flavor-specific translation (Fortran OpenACC, Fortran OpenMP, C++
-  CUDA, C++ Kokkos, C++ OpenACC), and NVIDIA Nsight Systems (nsys)
-  profile-guided orchestration. Use when porting HPC applications to
+  CUDA, C++ Kokkos, C++ OpenACC, C++ OpenMP offload), and NVIDIA Nsight
+  Systems (nsys) profile-guided orchestration. Use when porting HPC applications to
   GPU. Do not use for porting or optimizing 
   individual standalone kernels.
 metadata:
@@ -75,6 +75,7 @@ flavors/{to_lang}/{framework}/
 | C/C++ + CUDA | `cpp` | `cuda` | `flavors/cpp/cuda/` |
 | C/C++ + Kokkos | `cpp` | `kokkos` | `flavors/cpp/kokkos/` |
 | C/C++ + OpenACC | `cpp` | `openacc` | `flavors/cpp/openacc/` |
+| C/C++ + OpenMP offload | `cpp` | `openmp` | `flavors/cpp/openmp/` |
 
 Read `flavors/{to_lang}/{framework}/manifest.json` for pack facts
 (compiler, status, supported modes). Names are not in the manifest —

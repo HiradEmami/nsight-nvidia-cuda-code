@@ -192,10 +192,10 @@ cross-language target (`to_lang` differs from `from_lang`) only when it
 is C/C++ + CUDA or C/C++ + Kokkos and
 `transitions/{from_lang}-to-{to_lang}.md` exists with frontmatter
 `status: complete`; a cross-language port never goes to a C/C++
-directive target such as C/C++ + OpenACC. This is the only
-supported-pair check; later stages assume it passed. So a Fortran
-codebase sees (a), (b), (c) and (d); a C/C++ codebase sees (b), (c)
-and (e).
+directive target such as C/C++ + OpenACC or C/C++ + OpenMP offload.
+This is the only supported-pair check; later stages assume it passed.
+So a Fortran codebase sees (a), (b), (c) and (d); a C/C++ codebase
+sees (b), (c), (e) and (f).
 
 > "What GPU target should I port to? Pick one:"
 >
@@ -209,6 +209,8 @@ and (e).
 > `!$omp target` directives in sibling `openmp/` directories.
 > **e) C/C++ + OpenACC** — nvc++ `-acc=gpu`; `#pragma acc`
 > directives in sibling `openacc/` directories, C++17.
+> **f) C/C++ + OpenMP offload** — nvc++ `-mp=gpu`; `#pragma omp
+> target` directives in sibling `openmp/` directories, C++17.
 
 | Choice | `to_lang` | `framework` |
 |--------|-----------|-------------|
@@ -217,6 +219,7 @@ and (e).
 | (c) | `cpp` | `cuda` |
 | (d) | `fortran` | `openmp` |
 | (e) | `cpp` | `openacc` |
+| (f) | `cpp` | `openmp` |
 
 `from_lang` comes from Q1b; `to_lang` + `framework` come from the
 choice above. Write all three to `config.json`.
@@ -473,8 +476,8 @@ Default: `USE_{FRAMEWORK}` (e.g. `USE_OPENACC`, `USE_CUDA`).
 ### Q8: Memory mode → `memory_mode`
 
 Ask only when the flavor manifest has `"supports_memory_mode": true`
-(fortran-openacc, fortran-openmp, cpp-kokkos, cpp-cuda, and
-cpp-openacc today).
+(fortran-openacc, fortran-openmp, cpp-kokkos, cpp-cuda, cpp-openacc,
+and cpp-openmp today).
 Otherwise set
 `"separate"` and skip the question.
 
@@ -486,7 +489,8 @@ Otherwise set
 >    add no explicit copies. Runs on **any** CUDA GPU, discrete
 >    included. OpenACC: `-gpu=mem:managed`. OpenMP:
 >    `-gpu=mem:managed` + `!$omp requires
->    unified_shared_memory`. Kokkos: `Kokkos::SharedSpace`
+>    unified_shared_memory` (Fortran), `-gpu=mem:managed` only
+>    (C/C++). Kokkos: `Kokkos::SharedSpace`
 >    Views (Kokkos 4). CUDA: `cudaMallocManaged` (no
 >    `cudaMemcpy`). Requires rewriting allocation sites — in a
 >    mixed-language build that means the **caller's** allocations
@@ -550,7 +554,8 @@ Choose `separate` when there is a concrete reason, not by default:
 a later profiling round shows migration overhead, switch the mode and
 re-run the affected phases. The steps are in the pack's
 `flavors/{to_lang}/{framework}/build-integration.md`, section "Changing
-the memory mode", where the pack has one (C/C++ + OpenACC today).
+the memory mode", where the pack has one (C/C++ + OpenACC and C/C++ +
+OpenMP offload today).
 Starting from `managed` and specializing after measurement is cheaper
 than hand-writing transfers up front and discovering they were
 unnecessary.
@@ -681,6 +686,19 @@ a loop follows "Calls inside a loop" in
 `flavors/cpp/openacc/patterns.md`, including its check for platforms
 without concurrent managed access. See
 `flavors/cpp/openacc/build-integration.md`.
+
+**C/C++ + OpenMP offload (nvc++, C++17):**
+
+| `memory_mode` | nvc++ flags | Directives in GPU code |
+|---------------|-------------|------------------------|
+| `separate` | `-mp=gpu -gpu=ccNN,mem:separate` | Every pointer shaped in a `map` clause (`map(to: p[0:n])`); a `target data` region around the caller's loop, unless recorded as `residency-deferred:` (patterns.md) |
+| `managed` | `-mp=gpu -gpu=ccNN,mem:managed` | **None** — compute only, no `#pragma omp requires`; `nvc++` compiles every project source |
+| `unified` | `-mp=gpu -gpu=ccNN,mem:unified` | **None** — compute only (coherent HW required) |
+
+**Use `-mp=gpu`, never `-fopenmp`**: on `nvc++`, `-fopenmp` and `-mp`
+build host threads only. A call inside a loop follows "Calls inside a
+loop" in `flavors/cpp/openmp/patterns.md`. See
+`flavors/cpp/openmp/build-integration.md`.
 
 ## Creating `.nsight-ai-port/`
 
