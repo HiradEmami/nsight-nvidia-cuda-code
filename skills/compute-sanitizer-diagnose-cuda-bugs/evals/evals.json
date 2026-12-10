@@ -192,25 +192,25 @@
     {
       "id": "cs-toolchain-openacc-lineinfo",
       "prompt": "My Fortran OpenACC code is built with `nvfortran -acc -O2` and dies on the GPU with an illegal address error. `compute-sanitizer ./app` reports the invalid write and a kernel name, but no source file or line. The advice I keep finding is `nvcc -lineinfo`, which does not apply because this is not a .cu file. How do I get file and line in the report?",
-      "expected_output": "memcheck is already the right tool; only the build flag differs. Rebuild with the NVIDIA HPC compiler option `-gpu=lineinfo` (GPU line information, optimization level unchanged), e.g. `nvfortran -acc -O2 -gpu=lineinfo`, and re-run `compute-sanitizer ./app`. If the line is still missing, rebuild with `-g`, which emits full debug information and drops to -O0 unless a -O flag is present.",
+      "expected_output": "memcheck is already the right tool; only the build can differ. On NVIDIA HPC SDK 25.7 a plain `nvfortran -acc -O2` build already reported `in <file>:<line>`, and `-gpu=lineinfo` (accepted) changed nothing there, so a report without a line is not explained by a missing flag on that version. Other compiler versions were not tested: check `nvfortran --version`, and if the line is really missing, rebuild with `nvfortran -acc -O2 -gpu=lineinfo`, then with `-g` (on 25.7, `-g` alone compiles at -O0 with full device debug information, and `-g -O2` keeps -O2 with line information only). nvcc -lineinfo does not apply.",
       "expected_skill": "compute-sanitizer-diagnose-cuda-bugs",
       "assertions": [
         "Consults the compute-sanitizer-diagnose-cuda-bugs skill before answering",
         "Keeps memcheck as the tool rather than switching tools",
-        "Recommends the nvfortran option `-gpu=lineinfo` (or `-g`) for source attribution",
+        "Does not present `-gpu=lineinfo` as required: says a plain build already shows file:line on HPC SDK 25.7, or offers `-gpu=lineinfo` and then `-g` only as steps to try if the line is still missing",
         "Does not tell the user to compile the Fortran OpenACC code with nvcc -lineinfo"
       ]
     },
     {
       "id": "cs-toolchain-openacc-clean-racecheck",
       "prompt": "I ported a loop to the GPU with OpenACC (`!$acc parallel loop`). The results now differ from run to run. I ran `compute-sanitizer --tool racecheck ./app` and it reported 0 hazards, so the port has no data race and the problem must be somewhere else. Agreed?",
-      "expected_output": "Not agreed. racecheck reports hazards on __shared__ memory only, and OpenACC kernels keep user arrays in global memory. The usual OpenACC races (a loop-carried dependence, a missing private or reduction clause) are global-memory races, which racecheck cannot see, so a clean racecheck run is no evidence here. This is outside Compute Sanitizer's scope: review the clauses on the loop, and for OpenACC a `-gpu=autocompare` build compares CPU and GPU results per region.",
+      "expected_output": "Not agreed. racecheck reports hazards on __shared__ memory only (the tool's documentation says it only supports on-chip shared memory). On nvfortran 25.7 two OpenACC global-memory races, every iteration writing one element and a loop-carried dependence, gave 0 hazards, so a clean racecheck run is no evidence here. This is outside Compute Sanitizer's scope: review the clauses on the loop, and for OpenACC a `-gpu=autocompare` build compares CPU and GPU results per region.",
       "expected_skill": "compute-sanitizer-diagnose-cuda-bugs",
       "assertions": [
         "Consults the compute-sanitizer-diagnose-cuda-bugs skill before answering",
         "Rejects the conclusion that a clean racecheck run proves the OpenACC port is race-free",
-        "States that racecheck covers shared-memory hazards only and that directive kernels keep user data in global memory",
-        "Names a missing private/reduction clause or a loop-carried dependence as the likely cause, or redirects to reviewing the loop clauses or `-gpu=autocompare`"
+        "States that racecheck covers shared-memory hazards only, so global-memory races in OpenACC kernels are not seen",
+        "Names a loop-carried dependence or several iterations writing one element as a likely cause, or redirects to reviewing the loop clauses or `-gpu=autocompare`"
       ]
     },
     {
@@ -229,7 +229,7 @@
     {
       "id": "cs-toolchain-cuda-fortran-index",
       "prompt": "I am debugging a CUDA Fortran kernel (nvfortran -cuda). memcheck reports an out-of-bounds read `by thread (0,0,0) in block (0,0,0)`, but in my Fortran source threadidx and blockidx start at 1, so the report never matches what I print from the kernel. Is there a way to make Compute Sanitizer report indices the way Fortran counts them?",
-      "expected_output": "Yes: run with `--language fortran`, e.g. `compute-sanitizer --tool memcheck --language fortran ./app`. By default (`--language c`) thread and block indices print 0-based; with `--language fortran` they print 1-based, matching CUDA Fortran. Build with `nvfortran -cuda -gpu=lineinfo` for file:line.",
+      "expected_output": "Yes: run with `--language fortran`, e.g. `compute-sanitizer --tool memcheck --language fortran ./app`. By default (`--language c`) thread and block indices print 0-based; with `--language fortran` they print 1-based, matching CUDA Fortran. On HPC SDK 25.7 an `nvfortran -cuda` build reported file:line with no extra flag (`-gpu=lineinfo` is accepted and changed nothing).",
       "expected_skill": "compute-sanitizer-diagnose-cuda-bugs",
       "assertions": [
         "Consults the compute-sanitizer-diagnose-cuda-bugs skill before answering",

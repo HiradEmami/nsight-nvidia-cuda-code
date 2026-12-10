@@ -19,7 +19,7 @@ behaviour under [Routing Changes](#routing-changes).
 
 | Kernels built by | Flag for `file:line` |
 |---|---|
-| `nvfortran` / `nvc++` / `nvc` with `-acc`, `-mp=gpu`, `-stdpar`, or `-cuda` | **None needed on HPC SDK 25.7.** An out-of-bounds write reported `in <source file>:<line>` with no extra flag, with `-gpu=lineinfo`, and with `-gpu=nolineinfo`, for OpenACC (C, C++, Fortran), OpenMP offload (C++), `do concurrent` (Fortran) and CUDA Fortran. `-gpu=lineinfo` is accepted (`nvfortran -help -gpu`: "Generate GPU line information") and changed nothing observable; it leaves `-O` as given. Exception: C++ `-stdpar` reported the line inside the library header (`device_for.cuh:77`), not your source. |
+| `nvfortran` / `nvc++` / `nvc` with `-acc`, `-mp=gpu`, `-stdpar`, or `-cuda` | **None needed on HPC SDK 25.7.** An out-of-bounds write reported `in <source file>:<line>` with no extra flag, with `-gpu=lineinfo`, and with `-gpu=nolineinfo`, for OpenACC (C, C++, Fortran), OpenMP offload (C++), `do concurrent` (Fortran) and CUDA Fortran. `-gpu=lineinfo` is accepted (`nvfortran -help -gpu`: "Generate GPU line information") and changed nothing observable; it leaves `-O` as given. Exception: C++ `-stdpar` reported the line inside the library header (`device_for.cuh:77`), not your source; localize with the `at` line, which still names your lambda (`main::[lambda(int) (instance 1)]`), and the last host frame, which named the call (`main in oob_stdpar.cpp:11`). |
 | Kokkos, CUDA backend (`nvcc_wrapper`) | `-DCMAKE_CXX_FLAGS="-lineinfo"` — without it the report named `Kokkos::Impl::cuda_parallel_launch_local_memory<...>+0x140` and no file; with it, `main::[lambda(int) (instance 1)]::operator ()(int) const+0x140 in kk.cpp:6` (Kokkos 4.7.04, `-DCMAKE_CXX_COMPILER=$Kokkos_ROOT/bin/nvcc_wrapper`) |
 | Numba | `@cuda.jit(lineinfo=True)` — not verified here (Numba is not installed on the test machine) |
 | CuPy `RawKernel` | `options=("-lineinfo",)` — not verified here (CuPy is not installed on the test machine) |
@@ -104,8 +104,9 @@ were not tried.
 
 One run points the other way: a scalar accumulated without a `reduction`
 clause (`s = s + a(i)`) was handled by the compiler (the result was correct)
-and racecheck still printed 10 hazard warnings at that line; what they flag was
-not investigated.
+and racecheck still printed 10 hazard warnings, five reported at the `do` line
+and five at the `!$acc` directive line, none at the `s = s + a(i)` line; what
+they flag was not investigated.
 
 Say so, then redirect: review the clauses on the loop the symptom points at.
 For OpenACC, a `-gpu=autocompare` build compares each region's GPU results
@@ -127,9 +128,18 @@ line of the read (for example `in uninit.f90:9`). The same programs built with
 uninitialized read there: a clean initcheck run on a managed-memory build proves
 nothing. Reproduce on a `-gpu=mem:separate` build.
 
+C++ `-stdpar=gpu` (built with no `-gpu=mem` flag) is the same: `new double[n]`
+that is never written and then read by the kernel (`ic_stdpar.cpp`, run without
+its `fill` argument) is a real uninitialized read, and initcheck ended with
+`0 errors`. So a clean initcheck run on a stdpar build proves nothing either.
+There is no `-gpu=mem:separate` check to fall back on: `nvc++ -stdpar=gpu
+-gpu=mem:separate` compiled, but the program stopped at run time with
+`parallel_for: failed to synchronize: cudaErrorIllegalAddress`, with and without
+the sanitizer. For stdpar, do not rely on initcheck.
+
 Not observed: a false report on a host-filled array. A host-filled array on
-`-gpu=mem:managed` (OpenACC, Fortran), under C++ `-stdpar=gpu` (with and without
-the host fill), and in a Kokkos `SharedSpace` View all ended with `0 errors`
+`-gpu=mem:managed` (OpenACC, Fortran), under C++ `-stdpar=gpu` (run with the
+`fill` argument), and in a Kokkos `SharedSpace` View all ended with `0 errors`
 (`-gpu=mem:unified` was not run; `initcheck.md`, Limitations, names other cases
 that may give false positives). In Kokkos, a `CudaSpace` View created with
 `Kokkos::WithoutInitializing` and read by a kernel was reported
@@ -144,14 +154,14 @@ allocations, not between slices. Turn the pool off for the sanitizer run:
 
 | Library | Disable pooling |
 |---|---|
-| NVIDIA HPC compilers, managed memory | `NVCOMPILER_ACC_POOL_ALLOC=0`, or build with `-gpu=mem:separate` |
+| NVIDIA HPC compilers: OpenACC and `do concurrent` heap arrays on managed memory | `NVCOMPILER_ACC_POOL_ALLOC=0`; for OpenACC also a `-gpu=mem:separate` build. OpenMP offload and C++ stdpar differ: see the bullets below the next table, and the one-command-line result there |
 | CuPy (pool is on by default) | `cupy.cuda.set_allocator(None)` before any other CuPy call — not verified here (CuPy is not installed on the test machine) |
 | PyTorch | `PYTORCH_NO_CUDA_MEMORY_CACHING=1` in the environment — not verified here (PyTorch is not installed on the test machine) |
 | Your own pool (C/C++) | Register its sub-allocations through the NVTX Memory API; memcheck then reports accesses to unregistered parts of the pool (vendor statement, NVTX Memory API guide bundled with Compute Sanitizer 2025.2.1; not run here) |
 
 HPC compiler row, observed on `nvfortran` 25.7 with `-acc=gpu`, one heap array
-`real(8), allocatable :: a(1024)` written to index 1088, `compute-sanitizer
-./app`:
+(`real(8), allocatable :: a(:)`, `allocate(a(1024))`) written to index 1088,
+`compute-sanitizer ./app`:
 
 | Build | `NVCOMPILER_ACC_POOL_ALLOC` unset | `NVCOMPILER_ACC_POOL_ALLOC=0` |
 |---|---|---|
@@ -164,16 +174,34 @@ unset, `66 errors` with `=0`. It did not hold everywhere:
 
 - A static array in the main program (`real(8) :: a(1024)`) on a managed build
   was reported with the variable unset.
-- C++ `-stdpar=gpu` with `new double[1024]` written to index 1088 gave `0 errors`
-  both ways; a write to index 1000000 was reported only with `=0`.
-- OpenMP offload (`nvc++ -mp=gpu`, C++) ignored the variable: the 64-element
-  overrun gave `0 errors` with it unset and `=0`, on `-gpu=mem:separate` and
-  `-gpu=mem:managed`. The report for a write to index 1000000 named an
-  allocation of 76800 bytes, not the 8192-byte array; `--padding 64` reported
-  the 64-element overrun.
+- C++ `-stdpar=gpu` with `new double[1024]` written to index 1088: `0 errors`
+  with the variable unset (with or without `--padding 64`) and with `=0` alone.
+  Only `NVCOMPILER_ACC_POOL_ALLOC=0` **together with** `--padding 64` reported
+  it (`66 errors`). A write to index 1000000 was reported with `=0` alone and
+  not with the variable unset.
+- OpenMP offload (`nvc++ -mp=gpu` C++, and `nvfortran -mp=gpu`) ignored the
+  variable: the 64-element overrun gave `0 errors` with it unset and with `=0`,
+  on `-gpu=mem:separate` and on `-gpu=mem:managed`; for Fortran a 5000-element
+  overrun also gave `0 errors`. With `--padding 64` it was reported (`66 errors`;
+  Fortran: `at nvkernel_MAIN__F1L6_2_+0x2e0 in oob_omp.f90:8`). The C++ report
+  for a write to index 1000000 named an allocation of 76800 bytes, not the
+  8192-byte array. A clean memcheck run on an OpenMP offload build proves
+  nothing without `--padding`.
 - With two neighbouring arrays, an overrun from one into the other lands inside
   the neighbour's allocation and is unreported with the pool off, too; add
   `--padding N` (above). With the pool on, `--padding 64` reported nothing.
+
+**Is there one command line?** `NVCOMPILER_ACC_POOL_ALLOC=0 compute-sanitizer
+--padding 64 ./app` reported the 64-element overrun (`66 errors` each time) in
+every configuration tried: OpenACC Fortran heap and
+static array, each on `-gpu=mem:separate` and `-gpu=mem:managed`; `do
+concurrent`; OpenMP offload C++ and Fortran, each on `separate` and `managed`;
+C++ stdpar. The same programs written to index 1024 instead of 1088 ended with
+`0 errors` under that command line, with the correct program output. Not tried:
+Kokkos, CUDA Fortran, other overrun sizes, other compiler versions. The
+variable alone had no effect for OpenMP offload (there `--padding 64` did the
+work), and alone was not enough for C++ stdpar; the combined line is the one
+that covered all of them.
 
 ## Windows Subsystem for Linux
 
