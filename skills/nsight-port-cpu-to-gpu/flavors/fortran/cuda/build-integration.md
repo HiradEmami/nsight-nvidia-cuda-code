@@ -15,6 +15,15 @@ Every flag below was taken from `nvfortran -help -cuda`, `nvfortran
 from the GNU Fortran manual. On another SDK version, confirm each with
 the same commands.
 
+Verified on NVIDIA HPC SDK 25.7 (`nvfortran` 25.7, CUDA 12.9) under
+WSL 2 with `memory_mode` `separate` and `managed`; `unified` not run
+(programs built with it stop at start-up on WSL 2); the branch of the
+managed-memory rule for platforms that report
+`Concurrent Managed Memory: Yes` not run (this machine reports `No`);
+the sanitizer command of Phase 4d (Compute Sanitizer 2025.2.1) on the
+standalone test ended `ERROR SUMMARY: 0 errors` in `separate` and in
+`managed`.
+
 ## Principles
 
 1. **Dual path** — the CPU build keeps the project's own Fortran
@@ -605,7 +614,8 @@ it from `config.json`) must equal `config.json:memory_mode`.
   called, allocated in a unit the GPU build compiles, reaches the
   kernels without a copy; any other actual argument is copied
   ([Data](patterns.md#data-what-each-kind-of-array-does)).
-- `unified` needs HMM or a coherent platform (Grace Hopper). Where the
+- `unified` (no run backs this rule: `unified` was not run) needs HMM
+  or a coherent platform (Grace Hopper). Where the
   platform lacks it, every `-gpu=mem:unified` binary stops at start-up
   with `Accelerator Fatal Error: The application was compiled with
   -gpu=unified, but this platform does not support Unified Memory.`

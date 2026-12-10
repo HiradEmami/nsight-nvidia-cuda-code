@@ -3,7 +3,7 @@
   "from_lang": "fortran",
   "to_lang": "fortran",
   "framework": "cuda",
-  "status": "stub",
+  "status": "complete",
   "display_name": "Fortran + CUDA Fortran",
   "compiler": "nvfortran",
   "supports_memory_mode": true,

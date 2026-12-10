@@ -460,7 +460,7 @@ moved to the device is a `!$cuf kernel do` loop over the original
 (allocatable, managed) arrays. Step 3 does not apply; in its place,
 after the loop and before the host reads an array, call
 `cudaDeviceSynchronize()` (`use cudafor` under the guard). This branch
-was not run: the test machine reports `No`.
+was not run: the test machine reports `No`; no run backs this rule.
 
 **`separate` mode:** work in the **caller**, on the GPU branch of the
 call-site guard. The caller owns device copies of the arrays and passes
