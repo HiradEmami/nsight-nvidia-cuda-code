@@ -209,8 +209,8 @@ and a region with no `map` clause that touches it aborts, exit code
 compiles every project source with `nvc++`
 (see [build-integration.md](build-integration.md)). Check with the
 transfer notifier — a managed run prints no `upload` or `download`
-line for an array; the only lines it prints are those of reduction
-variables ([Reductions](#reductions)):
+line other than those of reduction variables
+([Reductions](#reductions)):
 
 ```bash
 NVCOMPILER_ACC_NOTIFY=2 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
@@ -382,10 +382,10 @@ Rules:
   region ends or a `target update from(...)` runs.
 - Check the result with the transfer check on the program
   ([translation.md](translation.md#calls-inside-a-loop-required-before-phasesintegrate)):
-  for the arrays, the number of `upload` / `download` lines must not
-  grow with the iteration count (`separate`), or must be zero
-  (`managed`). A reduction variable's lines grow with it in both modes
-  ([Reductions](#reductions)).
+  the lines of reduction variables aside ([Reductions](#reductions)),
+  the number of `upload` / `download` lines must not grow with the
+  iteration count (`separate`), or must be zero (`managed` /
+  `unified`).
 - **Deferral.** When the platform check or step 4 leaves the data
   unable to stay on the device, append one line to
   `progress.json:notes`:
@@ -416,12 +416,13 @@ Operators: `+`, `*`, `max`, `min`, `&`, `|`, `^`, `&&`, `||`.
 Reductions reassociate on the GPU, so a reduction never agrees bit for
 bit with the CPU.
 
-Every launch of a region with a `reduction` clause copies each
-reduction variable to the device and back, in every memory mode: the
-transfer notifier prints one `upload` and one `download` line per
-variable per launch, with its name and size (`variable=total bytes=8`).
-Measured with `nvc++` 25.7 on the loop above with a `float` sum added,
-called 4 and 8 times in a run: 4 and 8 `upload` lines and as many
+Every execution of a region with a `reduction` clause copies each
+reduction variable to the device and back, in `managed` and in
+`separate` memory (`unified` was not run): the transfer notifier
+prints one `upload` and one `download` line per variable per
+execution, with its name and size (`variable=total bytes=8`). Measured
+with `nvc++` 25.7 on the loop above with a `float` sum added, called 4
+and 8 times in a run: 4 and 8 `upload` lines and as many
 `download` lines per variable, with `-gpu=mem:managed` and with
 `-gpu=mem:separate`; the `float` printed `bytes=4`. These are not array
 transfers: the transfer check in translation.md leaves them out.

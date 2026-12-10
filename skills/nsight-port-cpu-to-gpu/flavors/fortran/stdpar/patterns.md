@@ -445,7 +445,8 @@ Rules:
   the `do concurrent` in it runs on the GPU there; on the CPU path the
   project's compiler runs it as a plain loop.
 - There is no transfer budget to tune: `managed` and `unified` move no
-  data explicitly. Phase 5's timing shows what the host statements cost.
+  array explicitly (a `reduce` variable's copies aside,
+  [Reductions](#reductions)). Phase 5's timing shows what the host statements cost.
 - **Deferral.** When the platform check or step 3 leaves the host
   statements in the loop, append one line to `progress.json:notes`:
   `residency-deferred: {file}:{function}: <host statement, file:line, or "all calls">: <reason>`.

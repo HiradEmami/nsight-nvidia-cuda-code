@@ -16,20 +16,25 @@ set -euo pipefail
 
 PREFIX=/opt/nsight-skill-dev
 YES=0
+UNRECORDED_OK=0
 
 usage() {
     cat <<'EOF'
-Usage: remove.sh [--yes] [--prefix <dir>]
+Usage: remove.sh [--yes [--unrecorded-ok]] [--prefix <dir>]
 
-  --yes           Actually remove. Without it, only the plan is printed.
-  --prefix <dir>  Prefix given to install.sh (default /opt/nsight-skill-dev).
-  -h, --help      Show this help.
+  --yes            Actually remove. Without it, only the plan is printed.
+  --unrecorded-ok  With --yes, after an install.sh run that stopped inside apt:
+                   also purge the packages the plan took from that run's
+                   snapshot. The plan says when this is needed.
+  --prefix <dir>   Prefix given to install.sh (default /opt/nsight-skill-dev).
+  -h, --help       Show this help.
 EOF
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --yes) YES=1 ;;
+        --unrecorded-ok) UNRECORDED_OK=1 ;;
         --prefix) PREFIX="${2:?--prefix needs a value}"; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -129,7 +134,7 @@ if [ "$UNRECORDED" -eq 1 ]; then
     say "    NOTE: an install.sh run stopped inside apt before it recorded its"
     say "    packages, so this list is every package installed since that run's"
     say "    snapshot ($STATE/pkgs.before). That includes any you installed"
-    say "    yourself since then: check the list before re-running with --yes."
+    say "    yourself since then. Purging them needs --yes --unrecorded-ok."
 fi
 say "  files to delete:"
 if [ "${#FILES[@]}" -gt 0 ]; then printf '    %s\n' "${FILES[@]}"; else say "    (none)"; fi
@@ -139,8 +144,17 @@ say "  nvhpc package remains installed."
 
 if [ "$YES" -ne 1 ]; then
     say ""
-    say "Nothing was removed. Re-run with --yes to carry out this plan."
+    if [ "$UNRECORDED" -eq 1 ]; then
+        say "Nothing was removed. Check the package list, then re-run with --yes --unrecorded-ok."
+    else
+        say "Nothing was removed. Re-run with --yes to carry out this plan."
+    fi
     exit 0
+fi
+# A list taken from the snapshot may hold packages the user installed: purging
+# it is a separate decision from --yes.
+if [ "$UNRECORDED" -eq 1 ] && [ "$UNRECORDED_OK" -ne 1 ]; then
+    die "Nothing was removed: the package list comes from a snapshot, not from install.sh's own record. Check it, then re-run with --yes --unrecorded-ok."
 fi
 
 SUDO=""

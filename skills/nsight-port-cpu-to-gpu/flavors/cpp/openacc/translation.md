@@ -638,9 +638,10 @@ If the call site sits inside a loop:
    variable and its size in bytes (`4 upload total 8`,
    `1 upload a[:n] 8000`). Leave out the lines of reduction variables:
    a variable named in a `reduction(...)` clause, with as many `upload`
-   as `download` lines, which grow with the iteration count in every
-   memory mode ([Reductions](patterns.md#reductions)). Of the lines
-   that remain, `managed` / `unified`: there are none. `separate`:
+   as `download` lines, each of one scalar's size (`4` or `8` bytes).
+   They grow with the iteration count in `managed` and in `separate`
+   memory ([Reductions](patterns.md#reductions)). Of the lines that
+   remain, `managed` / `unified`: there are none. `separate`:
    their counts do not grow with the iteration count; run it again on
    a shorter case to confirm, when the program has one.
 4. Commit the caller and the port state:

@@ -767,8 +767,8 @@ guide). Marker above `1`: see Phase 4d. Marker `1` with launches `0`:
 the translated procedure ran on the host; see the launch-count bullet
 of Phase 4d. An array in the transfer list: a `do concurrent` touched
 an array the program allocates outside managed memory; its `upload`
-lines in the notify file name
-the loop, and the array goes back to planning as a Phase 2 refactor
+lines in the notify file name the loop, and the array goes back to
+planning as a Phase 2 refactor
 task (record it in `progress.json:notes` as `transfers:
 {file}:{function}: <array>: <reason>` until then).
 

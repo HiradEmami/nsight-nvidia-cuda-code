@@ -154,10 +154,10 @@ if [ "$IS_WSL" -eq 1 ] && [ -d /mnt/c ]; then
             || die "Not enough free space on Windows C: need about $NEED_GB GB plus 2 GB margin, have $WIN_GB GB."
     fi
 fi
-if [ "$WITH_KOKKOS" -eq 1 ]; then
-    KOKKOS_PLAN="$KOKKOS_TAG -> $PREFIX/kokkos"
-elif [ -f "$PREFIX/kokkos/lib/cmake/Kokkos/KokkosConfig.cmake" ]; then
+if [ -f "$PREFIX/kokkos/lib/cmake/Kokkos/KokkosConfig.cmake" ]; then
     KOKKOS_PLAN="already in $PREFIX/kokkos, kept as it is"
+elif [ "$WITH_KOKKOS" -eq 1 ]; then
+    KOKKOS_PLAN="$KOKKOS_TAG -> $PREFIX/kokkos"
 else
     KOKKOS_PLAN='no (--with-kokkos to add)'
 fi

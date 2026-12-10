@@ -218,9 +218,10 @@ What the table shows, each for the programs and modes in it:
   managed row but the fixed-size arrays) it reported nothing while the pool was
   on.
 - **`NVCOMPILER_ACC_POOL_ALLOC=0` alone** added a report over the unset run only
-  for one allocatable array on managed memory (OpenACC Fortran, `do concurrent`;
-  the one-array CUDA Fortran program under "Allocation rounding" below did the
-  same). The OpenMP offload builds gave the same counts with and without it.
+  for one allocatable array on managed memory (OpenACC Fortran, `do concurrent`).
+  The OpenMP offload builds gave the same counts with and without it. Outside
+  the table, it also added one for the CUDA Fortran program under "Allocation
+  rounding" below, on its managed build.
 - **The two CUDA Fortran allocatable arrays on a managed build** behaved as the
   two OpenACC allocatable arrays on a managed build did: reported only with
   both halves. The report named the kernel and line
@@ -230,8 +231,9 @@ What the table shows, each for the programs and modes in it:
 - **Allocation rounding (CUDA Fortran).** A device array of 1000 `real(8)`
   (8000 bytes) was reported as an allocation of 8192 bytes. An overrun of 24
   elements, which stays inside those 8192 bytes, gave `0 errors` on
-  `-gpu=mem:separate` under all four command lines; on `-gpu=mem:managed` it
-  was reported (26 errors) with `NVCOMPILER_ACC_POOL_ALLOC=0`. A 64-element
+  `-gpu=mem:separate` under all four command lines; on `-gpu=mem:managed`,
+  where the array is a plain allocatable, it was reported (26 errors) with
+  `NVCOMPILER_ACC_POOL_ALLOC=0`. A 64-element
   overrun of the same array on `separate` was reported (41 errors, `1 bytes
   after the nearest allocation ... of size 8192 bytes`). Other toolchains'
   rounding was not tried.
