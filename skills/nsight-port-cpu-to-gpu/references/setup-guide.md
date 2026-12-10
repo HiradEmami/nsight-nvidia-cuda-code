@@ -592,10 +592,8 @@ Read `supports_memory_mode` in the flavor manifest:
 >    allocator, and the CUDA runtime migrates pages on demand; you
 >    add no explicit copies. Runs on **any** CUDA GPU, discrete
 >    included. OpenACC: `-gpu=mem:managed`. OpenMP:
->    `-gpu=mem:managed` + `!$omp requires
->    unified_shared_memory` (Fortran; see the compiler check under
->    "Memory mode → compiler flags"), `-gpu=mem:managed` only
->    (C/C++). Kokkos: `Kokkos::SharedSpace`
+>    `-gpu=mem:managed`, compute directives only and no `requires`
+>    directive. Kokkos: `Kokkos::SharedSpace`
 >    Views (Kokkos 4). CUDA: `cudaMallocManaged` (no
 >    `cudaMemcpy`). Requires
 >    rewriting allocation sites — in a mixed-language build that means the **caller's** allocations
@@ -625,8 +623,7 @@ Read `supports_memory_mode` in the flavor manifest:
 >    no explicit copies. Correct only where the hardware
 >    provides coherence — on a discrete GPU without it, choose
 >    `managed` instead. OpenACC: `-gpu=mem:unified`. OpenMP:
->    `-gpu=mem:unified` + `!$omp requires
->    unified_shared_memory`. Kokkos: non-owning unmanaged Views
+>    `-gpu=mem:unified`. Kokkos: non-owning unmanaged Views
 >    over host pointers. CUDA: pass host pointers directly to
 >    kernels. Standard parallelism (stdpar): `-gpu=mem:unified`.
 >    CUDA Fortran: `-cuda -gpu=mem:unified`.
@@ -783,34 +780,36 @@ flag must match `config.json:memory_mode` — do not set
 
 | `memory_mode` | nvfortran flags | Directives in GPU code |
 |---------------|-----------------|------------------------|
-| `separate` | `-mp=gpu -gpu=ccNN` | Hoisted `!$omp target data` / `enter data`; never per hot-call kernel |
-| `managed` | `-mp=gpu -gpu=ccNN,mem:managed` | **None** — compute only + `!$omp requires unified_shared_memory`, unless the compiler rejects it (below) |
-| `unified` | `-mp=gpu -gpu=ccNN,mem:unified` | **None** — compute only + `!$omp requires unified_shared_memory` |
+| `separate` | `-mp=gpu -gpu=ccNN,mem:separate` | Compute directives in the routine; one hoisted `!$omp target data` region around the caller's loop, never per hot-call kernel |
+| `managed` | `-mp=gpu -gpu=ccNN,mem:managed` | **None** — compute directives only, no `!$omp requires` |
+| `unified` | `-mp=gpu -gpu=ccNN,mem:unified` | **None** — compute directives only, no `!$omp requires` (coherent HW required; not run) |
 
-Example GPU flag line for unified mode on cc 9.0:
+Example GPU flag line for managed mode on cc 9.0:
 ```bash
--mp=gpu -gpu=cc90,mem:unified -DUSE_OPENMP
+-mp=gpu -gpu=cc90,mem:managed -DUSE_OPENMP
 ```
 
 **Use `-mp=gpu`, never `-fopenmp`** — `-fopenmp` on nvfortran
 enables host multithreading only, not device offload. Note the
 OpenMP default: arrays in a `target` region are implicitly mapped
-`tofrom`, so `separate` mode silently copies unless data regions
-are hoisted, and unified/managed modes need `!$omp requires
-unified_shared_memory` to suppress those implicit maps. See
+`tofrom`, so `separate` mode silently copies on every call unless a
+data region is hoisted. See
 `flavors/fortran/openmp/build-integration.md`.
 
-**Compiler check for `managed`:** `nvfortran` 25.7 (HPC SDK 25.7)
-rejected the directive in a `-mp=gpu -gpu=mem:managed` build:
+**No `requires` directive, in any mode.** `nvfortran` 25.7 (HPC SDK
+25.7) stopped the compile of a file that carries `!$omp requires
+unified_shared_memory` in a `-mp=gpu -gpu=mem:managed` build, in a
+`-gpu=mem:separate` build and with no `-gpu=mem` option:
 `NVFORTRAN-F-1277-OpenMP unified_shared_memory clause is used in the
 requires construct but the application is not compiled with
--gpu=unified`, and the compile stopped (`nvc++` 25.7 stopped the same
-way, with `NVC++-S-0155`). The same module without the directive built,
-printed the right sum, and copied no array: `NVCOMPILER_ACC_NOTIFY=3`
-showed only the 8-byte reduction scalar moving, where a
-`-gpu=mem:separate` build of it moved the 8000-byte array both ways.
-When the compiler rejects the directive in `managed` mode, leave it out
-of every file and keep `-gpu=mem:managed`. Other compiler versions
+-gpu=unified` (`nvc++` 25.7 stopped the same way in `managed`, with
+`NVC++-S-0155`). The same module without the directive built in all
+three modes. In `managed` it printed the right sum and copied no
+array: `NVCOMPILER_ACC_NOTIFY=3` showed only the 8-byte reduction
+scalar moving, where a `-gpu=mem:separate` build of it moved the
+8000-byte array both ways. `unified` was compiled only, with and
+without the directive: the machine these runs were made on has no
+unified memory, so no run backs that mode. Other compiler versions
 were not run.
 
 **C/C++ + Kokkos (nvcc_wrapper / nvc++, Kokkos 4 + C++17):**

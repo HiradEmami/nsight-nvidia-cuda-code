@@ -141,6 +141,10 @@ whole-program verification.
    ```json
    {"test_executable": "/abs/path/to/test_compute_kernel"}
    ```
+   The value is the absolute path of the test binary the
+   `USE_OPENMP=1` build produces. The commands of this guide write it
+   as `{test_executable}` and run from the source root, the directory
+   that holds `.nsight-ai-port/`.
 
 6. **Verify** (`USE_OPENMP=1 bash .nsight-ai-port/build_correctness.sh`
    then run the test), **commit**, and update `progress.json` (`phases.scaffold`,
@@ -157,8 +161,11 @@ Edit the original function **in place**, one chunk at a time. See
 [patterns.md](patterns.md) for directive guidance.
 
 - **Directives go in bare** (`!$omp ...`) — inert on CPU, active
-  under `-mp=gpu`. Do NOT `#ifdef`-guard bare directives. Keep every
-  `target teams distribute parallel do` paired with its matching
+  under `-mp=gpu`. Do NOT `#ifdef`-guard bare directives in the
+  function you are translating. (The one place this guide guards
+  directives is the caller's loop in `separate` mode, Phase 4e step 4,
+  where they come with statements that replace host statements.) Keep
+  every `target teams distribute parallel do` paired with its matching
   `!$omp end ...` directive.
 - **Any non-directive change** (construct substitution, manual
   restructuring, `separate`-mode changes that alter host semantics)
@@ -172,19 +179,35 @@ Edit the original function **in place**, one chunk at a time. See
   #endif
   ```
 - **Memory-mode data clauses** — read `config.json:memory_mode`.
-  Details in [patterns.md](patterns.md):
+  Details in
+  [patterns.md](patterns.md#map-clauses--memory-mode-policy):
 
-  | Mode | Directive style |
-  |------|-----------------|
-  | `unified` / `managed` | Compute only — no `target data`, no `map(...)`; add `!$omp requires unified_shared_memory` |
-  | `separate` | Hoisted `!$omp target data` / `target enter data` |
+  | Mode | In the in-place function |
+  |------|--------------------------|
+  | `managed` / `unified` | Compute directives only — no `target data`, no `map(...)`, no `target update` |
+  | `separate` | Compute directives; the `!$omp target data` region goes around the caller's loop in Phase 4e |
+
+  No mode writes `!$omp requires unified_shared_memory`: `nvfortran`
+  25.7 aborts the compile of a file that carries it under
+  `-gpu=mem:managed` and under `-gpu=mem:separate`
+  (`NVFORTRAN-F-1277`). `unified` follows the `managed` rules; no run
+  backs it (patterns.md, "What was run").
 - **Device callees** rely on the in-place `!$omp declare target`
   added in Phase 3 — no separate device module.
 
-Per chunk: edit → lint (non-`separate` modes — grep the original
-file for forbidden `map`/`target data` clauses, confirm `requires
-unified_shared_memory` where needed) → verify CPU build +
-`USE_OPENMP=1` build + test → git commit.
+Per chunk: edit → lint → verify CPU build + `USE_OPENMP=1` build +
+test → git commit. The lint runs on the original file you edited; no
+output means clean:
+
+```bash
+# every memory mode
+grep -niE '^ *!\$omp.*\brequires\b' src/physics/solver.f90
+# managed and unified only
+grep -niE '^ *!\$omp.*\b(target +data|target +enter +data|target +exit +data|target +update|map *\()' \
+  src/physics/solver.f90
+```
+
+Remove every line a command prints, then run it again.
 
 ### Derived-type arguments (inline)
 
@@ -221,8 +244,9 @@ Rules:
   target` device callee — pass the flat locals instead.
 - `separate` mode: place the flat locals (not the derived type) in
   the hoisted `!$omp target data` clauses.
-- `unified` / `managed` mode: flattening still avoids descriptor
-  deep-copy faults even though memory is coherent.
+- `managed` / `unified` mode: flatten the same way; the region then
+  references plain arrays, which is what the memory-mode policy was
+  run on.
 
 **STOP and ask the user** only when a needed component genuinely
 cannot be flattened to a plain array/scalar before the region —
@@ -291,19 +315,113 @@ It must never receive directives, and must never be regenerated
 from the now-modified `{function}` — that would compare the GPU
 against itself and pass with a difference of exactly 0.0.
 
-**Verify:**
+**Verify.** Build, then run the test with the runtime's notify output
+on: `NVCOMPILER_ACC_NOTIFY=3` makes the `nvfortran` runtime print one
+line per GPU kernel launch and one per data transfer, on stderr. Run
+the block from the source root, the directory that holds
+`.nsight-ai-port/`, with the path recorded in Phase 4b in place of
+`{test_executable}`:
+
 ```bash
 source .nsight-ai-port/env.sh && \
   USE_OPENMP=1 bash .nsight-ai-port/build_correctness.sh
-compute-sanitizer ./test_compute_kernel
+source .nsight-ai-port/env.sh
+mkdir -p "${NSIGHT_AI_PORT_BUILD_DIR:?}/gpu"
+V="$NSIGHT_AI_PORT_BUILD_DIR/gpu/verify_{function}.txt"
+N="$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_{function}.txt"
+NVCOMPILER_ACC_NOTIFY=3 "{test_executable}" > "$V" 2> "$N"; echo "exit $?"
+grep -E 'VERIFICATION|TEST' "$V"                                 # every label PASSED
+grep -ci '^launch CUDA kernel .* function={function} ' "$N"      # launches: 1 or more
+grep -cE '^(upload|download) CUDA data .*variable=[^ ]+\(' "$N" || true  # array transfers
 ```
-(If `compute-sanitizer` is missing, run the test directly.)
 
-Must pass before integration. If it fails: indexing, data maps
-(`separate`: missing `map(to:)`/`map(from:)`; `unified`/`managed`:
-forbidden per-kernel `map` and missing `requires
-unified_shared_memory`), reductions, or GPU rounding
-(`ABS_TOL`/`REL_TOL`). Git commit.
+The run must print `exit 0`, `VERIFICATION PASSED` for every label and
+`TEST PASSED`, and a launch count of `1` or more. (The execution marker
+is added in Phase 4e and counted there.)
+
+- **Launch count `0`:** the loops ran on the host. The edited file was
+  compiled without `-mp=gpu`, or the test called only the reference
+  copy: a build-wiring bug, not a numerical one. The comparison still
+  passes in that state, so fix the wiring before anything else.
+  (Observed on `nvfortran` 25.7: the same test built without `-mp=gpu`
+  passed and launched nothing.)
+- **Array transfers** counts the `upload` and `download` lines that
+  name an array (`variable=u_in(:)`); a scalar or a `descriptor` line
+  is not counted.
+  - `managed`, `unified`: the count must be `0`. Each counted line
+    names the routine, the source line and an array that is not in
+    managed memory: a fixed-size array, or one allocated in a file
+    compiled without the memory flag
+    ([patterns.md](patterns.md#managed-or-unified--compute-directives-only)).
+    The result is still right; the array is copied on every call. An
+    array the test program declares: make it allocatable, as the
+    template's are, and run the block again. Any other array: append
+    one line per array to `progress.json:notes`, `transfers:
+    {file}:{function}: <array>: <bytes> bytes each call`, and go on.
+  - `separate`: no count is required here. The standalone test has no
+    data region, so every array the routine references goes up and
+    comes back on each call.
+
+Then the sanitizer run, read from its output and never from its exit
+code:
+
+```bash
+source .nsight-ai-port/env.sh
+S="$NSIGHT_AI_PORT_BUILD_DIR/gpu/sanitizer_{function}.txt"
+NVCOMPILER_ACC_POOL_ALLOC=0 compute-sanitizer --padding 64 \
+  "{test_executable}" > "$S" 2>&1 || true
+if ! command -v compute-sanitizer >/dev/null 2>&1; then
+  echo "SANITIZER NOT RUN (not installed)"
+elif grep -qE '^========= Error: (Failed to initialize|Device not supported)' "$S"; then
+  echo "SANITIZER NOT RUN"
+elif grep -q '^========= ERROR SUMMARY: 0 errors' "$S"; then
+  echo "SANITIZER PASSED"
+else
+  echo "SANITIZER FOUND ERRORS"
+fi
+```
+
+The sanitizer check prints one verdict:
+
+- `SANITIZER PASSED`: the tool attached and found no error.
+- `SANITIZER FOUND ERRORS`: memory errors; the file lists each with the
+  kernel and the `file:line` of the access. Fix them before going on.
+- `SANITIZER NOT RUN`: the tool could not attach to the GPU. It still
+  runs the program, unchecked, and its closing `ERROR SUMMARY` counts
+  its own start-up errors, not memory errors. Append `sanitizer: not
+  run: <its first "Error:" line>` to `progress.json:notes` and rely on
+  the first run. `SANITIZER NOT RUN (not installed)`: append
+  `sanitizer: not run: not installed` instead.
+
+The command is fixed; do not shorten it to a plain `compute-sanitizer`
+run of the test. `NVCOMPILER_ACC_POOL_ALLOC=0` turns off the compiler
+runtime's memory pool and `--padding 64` adds a 64-byte padding buffer
+after each allocation, so that an access past the end of an array is
+reported in `separate` and in `managed` builds. `SANITIZER PASSED` does
+not cover an access that lands inside another valid allocation.
+
+Observed on inline-mode ports of a 1-D advection kernel made with
+this pack (two 256-element `real(8)` arrays; HPC SDK 25.7, Compute
+Sanitizer 2025.2.1, WSL 2), in `separate` and in `managed`: on the
+correct port the block printed `SANITIZER PASSED`. With the loop bound
+of the in-place function raised from `n-1` to `n+63`, the standalone
+test still printed `VERIFICATION PASSED` and `TEST PASSED`, a plain
+`compute-sanitizer` run of that binary ended `ERROR SUMMARY: 0 errors`
+with exit code 0, and the block printed `SANITIZER FOUND ERRORS`. Its
+file ended `ERROR SUMMARY: 66 errors`: 64 reports of `Invalid
+__global__ read of size 8 bytes`, each naming a line of the loop in
+the function's source file, and two of `Program hit CUDA_ERROR_UNKNOWN
+(error 999)`.
+
+See the `compute-sanitizer-diagnose-cuda-bugs` skill's
+`references/toolchains.md`, section "memcheck reports 0 errors, data is
+still corrupted → memory pool".
+
+Must pass before integration. If the comparison fails: indexing, the
+loop bounds of each `target` loop against the original's `do`
+statements, a `map(...)` clause or data directive left in a `managed`
+or `unified` file (run the lint of Phase 4c again and remove what it
+prints), reductions, or GPU rounding (`ABS_TOL`/`REL_TOL`). Git commit.
 
 ---
 
@@ -334,18 +452,44 @@ usually need **no** `#ifdef` dispatch. Integration is mainly:
 
    | `memory_mode` | nvfortran flags |
    |---------------|-----------------|
-   | `separate` | `-mp=gpu -gpu=ccNN` |
+   | `separate` | `-mp=gpu -gpu=ccNN,mem:separate` |
    | `managed` | `-mp=gpu -gpu=ccNN,mem:managed` |
-   | `unified` | `-mp=gpu -gpu=ccNN,mem:unified` (+ `!$omp requires unified_shared_memory`) |
+   | `unified` | `-mp=gpu -gpu=ccNN,mem:unified` (compiles on `nvfortran` 25.7; not run) |
 
-   gfortran: `-fopenmp -foffload=nvptx-none`. Record the exact flags
-   in `.nsight-ai-port/build_notes.txt`. Never pass offload flags or
-   `-D{INCLUDE_GUARD}` to external libraries.
+   The flags go on every project source of the GPU path and on the
+   link. No mode adds a `!$omp requires` line to the source.
+
+   gfortran: `-fopenmp -foffload=nvptx-none`; not run for this pack,
+   and it has no `-gpu=mem:` flag: see "Memory mode" in
+   [build-integration.md](build-integration.md#memory-mode) before
+   building a `managed` or `unified` port with it. Record the exact
+   flags in `.nsight-ai-port/build_notes.txt`. Never pass offload flags
+   or `-D{INCLUDE_GUARD}` to external libraries.
 3. **No new main-project files** to wire — the reference file is
    test-only; the in-place file is already in the build.
-4. Run the full **dual-path verification** (CPU build+run, GPU
-   build+run with the marker check, sanitized standalone test) per
+4. **Data region at the caller (`separate` only).** In `managed` and
+   `unified` mode the caller gets no directive: skip this step. In
+   `separate` mode, when the call site sits inside a loop (a timestep,
+   an iteration), apply the three steps at the end of
+   [`separate` — explicit data management](patterns.md#separate--explicit-data-management)
+   to that loop now: the `!$omp target data` region around the loop,
+   and each statement in the loop that touches a mapped array moved to
+   the device or bracketed with `target update`, every added line
+   inside an `#ifdef {INCLUDE_GUARD}` branch. A host statement left as
+   it is inside the region gives a wrong result with exit code 0; the
+   GPU run of the dual-path verification is what catches it. A call
+   site outside any loop gets no data region.
+5. Run the full **dual-path verification** (CPU build+run, GPU
+   build+run with the marker check, standalone test) per
    [verification-guide.md](../../../references/verification-guide.md).
+   The standalone test must print `VERIFICATION PASSED` for every
+   label and `TEST PASSED`, and now the marker once:
+   ```bash
+   "{test_executable}" | grep -c 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}'   # marker: 1
+   ```
+   Then run the sanitizer check of Phase 4d again, unless
+   `progress.json:notes` already records `sanitizer: not run` for this
+   machine; it must print `SANITIZER PASSED`.
 
 Commit and update `progress.json` (`phases.integrate`, `status`,
 `commit_hash`, `translated_functions`, `last_working_commit`).
