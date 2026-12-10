@@ -248,14 +248,12 @@ and one whose build compiles and links with the `nvcc_wrapper`
 compiler wrapper and needs the initialize and finalize calls above.
 For each, the build file was the pack's own pattern followed by the
 blocks above, taken from this file with the placeholders filled in.
-Three things were added that these blocks do not give: in the wrapper
-pack's Make pattern, its library install-path variable was set to that
-host's install path; the CMake run of the `nvcc` pack began with a
-`cmake_minimum_required` line, standing in for the project's own
-CMake file (the fixture has none); and the initialize and finalize
-declarations of [Setup and teardown](#a-pack-with-no-c-form) were
-written into the header by the run script. The wrapper's `-arch` flag
-is described below.
+Two things were added that these blocks do not give: the CMake run of
+the `nvcc` pack began with a `cmake_minimum_required` line, standing in
+for the project's own CMake file (the fixture has none); and the
+initialize and finalize declarations of
+[Setup and teardown](#a-pack-with-no-c-form) were written into the
+header by the run script.
 - Make, on a fresh tree, the CPU path first: `gcc` compiled the three
   C files, `g++` linked, and the test and the program passed. On the
   GPU path the compiler check counted `gcc` for the C files, the pack's
@@ -263,11 +261,10 @@ is described below.
   (`nvcc` and `g++`; `nvcc_wrapper` for both); the guard
   reached the C files; the standalone test printed
   `VERIFICATION PASSED`, the program printed the marker, and the
-  sanitizer ended `ERROR SUMMARY: 0 errors`. The wrapper's Make pattern
-  also needed `-arch=sm_<compute capability>` on its compile line, for
-  C and C++ sources alike: without it, a C++ program built with that
-  pattern stopped at its first kernel with
-  `cudaErrorUnsupportedPtxVersion` on that host.
+  sanitizer ended `ERROR SUMMARY: 0 errors`. The wrapper pack's Make
+  pattern took its install from the `nvcc_wrapper` on `PATH` and put
+  `-arch=sm_<compute capability>` on the translated file's compile
+  line itself; nothing was added for either.
 - CMake, with the project line and the targets block above after the
   part of the pack's CMake block that ends at its first `endif()` (the
   part that defines the option and the guard): the CPU

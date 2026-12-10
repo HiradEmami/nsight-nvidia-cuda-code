@@ -270,6 +270,10 @@ step "Write $PREFIX/env.sh"
 SDK_ROOT="/opt/nvidia/hpc_sdk/Linux_x86_64/$HPCSDK"
 ENV_FILE="$PREFIX/env.sh"
 KOKKOS_CFG="$PREFIX/kokkos/lib/cmake/Kokkos/KokkosConfig.cmake"
+kokkos_env() {   # env.sh lines for Kokkos: its root, and nvcc_wrapper on PATH
+    echo "export Kokkos_ROOT=\"$PREFIX/kokkos\""
+    echo "export PATH=\"$PREFIX/kokkos/bin:\$PATH\""
+}
 if [ "$DRY_RUN" -eq 1 ]; then
     say "  would locate nvc++, nvcc, compute-sanitizer and nsys under $SDK_ROOT"
     say "  and write their directories to PATH in $ENV_FILE"
@@ -299,7 +303,7 @@ else
         # A Kokkos already installed is kept, with or without --with-kokkos;
         # one built by this run is added after the build succeeds.
         if [ -f "$KOKKOS_CFG" ]; then
-            echo "export Kokkos_ROOT=\"$PREFIX/kokkos\""
+            kokkos_env
         fi
     } | $SUDO tee "$ENV_FILE" >/dev/null
     say "  wrote $ENV_FILE"
@@ -335,7 +339,7 @@ if [ "$WITH_KOKKOS" -eq 1 ]; then
         ); then
             say "  installed"
             rm -rf "$BUILD"
-            echo "export Kokkos_ROOT=\"$PREFIX/kokkos\"" | $SUDO tee -a "$ENV_FILE" >/dev/null
+            kokkos_env | $SUDO tee -a "$ENV_FILE" >/dev/null
         else
             KOKKOS_FAIL=1
             say "  Kokkos build failed; the HPC SDK install is unaffected."

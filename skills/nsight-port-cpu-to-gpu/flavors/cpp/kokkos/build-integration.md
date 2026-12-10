@@ -34,29 +34,50 @@ KOKKOS: home=<KOKKOS_HOME or CMake package>, version=<4.x>
 COMPILER: nvcc_wrapper | nvc++ (which, and how selected)
 CXX_STD: c++17
 LAMBDA_FLAGS: --extended-lambda --expt-relaxed-constexpr (nvcc path)
-GPU_ARCH: <Kokkos_ARCH_* / detected compute_cap from nvidia-smi>
+GPU_ARCH: <Kokkos_ARCH_* of the install (CMake) | compute_cap from nvidia-smi, dot removed -> -arch=sm_<NN> (Make)>
 SHARED_SPACE: available? (needed for memory_mode=managed)
 BUILD_SYSTEM: cmake | make, object/archive rules, externals handling
 ```
 
 ### Detecting the Kokkos install and GPU arch
 
+The Kokkos install is the one whose `nvcc_wrapper` is on `PATH`: the
+compiler `scripts/gpu-check.sh cpp-kokkos` checks, recorded as
+`config.json:gpu_environment.compiler_path`. Its root is two directories
+above that wrapper. Never assume a fixed path:
+
 ```bash
-# Kokkos via CMake package (preferred):
-#   find_package(Kokkos REQUIRED) — set Kokkos_ROOT / Kokkos_DIR
-# Kokkos via raw paths: locate nvcc_wrapper to infer KOKKOS_HOME
-command -v nvcc_wrapper && KOKKOS_HOME=$(dirname $(dirname $(command -v nvcc_wrapper)))
+# The install root, from the nvcc_wrapper on PATH (its headers must be there):
+KOKKOS_HOME=$(dirname "$(dirname "$(command -v nvcc_wrapper)")")
+ls "$KOKKOS_HOME/include/Kokkos_Core.hpp" && echo "KOKKOS_HOME=$KOKKOS_HOME"
 
 # Detect actual GPU compute capability — do NOT hardcode:
-nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1
+nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d '.'
 uname -m   # x86_64 vs aarch64 (Grace Hopper)
 ```
+
+Both build paths use that one install. The Make pattern below derives
+`KOKKOS_HOME` from the wrapper on `PATH` itself. With CMake 3.28,
+`find_package(Kokkos)` found the same install from the wrapper's `PATH`
+entry alone; it takes the install from `Kokkos_ROOT` (or `Kokkos_DIR`)
+when one is set. The CMake build script below passes it as
+`-DKokkos_ROOT=$KOKKOS_HOME`, with the line
+`export KOKKOS_HOME="<the root printed above>"` in
+`.nsight-ai-port/env.sh`.
 
 Map the detected compute capability to the Kokkos arch flag
 (`Kokkos_ARCH_HOPPER90`, `Kokkos_ARCH_AMPERE80`, …) when configuring
 Kokkos, or rely on an existing Kokkos install's baked-in arch. Never
 copy a hardcoded `cc70/cc80` from sample makefiles onto an aarch64
 machine.
+
+The install's arch reaches project sources only through CMake:
+`Kokkos::kokkos` carries the `-arch=sm_NN` flag the install was
+configured with. A Make build gets nothing from the install:
+`nvcc_wrapper` compiles for its own default architecture (`sm_80` in
+Kokkos 4.7) unless `-arch` is on its command line, so the Make pattern
+passes `-arch=sm_<detected compute capability>`. `nvcc --list-gpu-code`
+lists the `sm_NN` values the installed `nvcc` accepts.
 
 ## CMake Patterns (preferred for Kokkos)
 
@@ -104,22 +125,34 @@ tree. The precedence table, the per-configuration tree rule, and the
 USE_KOKKOS ?= 0
 
 # Owned by the Makefile — `:=`, never `?=`.
-KOKKOS_HOME := /opt/kokkos
-KOKKOS_INC  := -I$(KOKKOS_HOME)/include
-KOKKOS_LIB  := -L$(KOKKOS_HOME)/lib -lkokkoscore -lkokkoscontainers \
-               -Wl,-rpath,$(KOKKOS_HOME)/lib
-
 ifeq ($(USE_KOKKOS),1)
-  CONFIG   := gpu
-  CXX      := $(KOKKOS_HOME)/bin/nvcc_wrapper
-  CXXFLAGS := -O2 -std=c++17 --extended-lambda \
-              --expt-relaxed-constexpr $(KOKKOS_INC) -DUSE_KOKKOS
-  LDLIBS   := $(KOKKOS_LIB) -lcudart -lcuda
+  CONFIG      := gpu
+  # The Kokkos install is the one whose nvcc_wrapper is on PATH (the
+  # compiler scripts/gpu-check.sh checks), never a fixed path.
+  KOKKOS_HOME := $(patsubst %/bin/nvcc_wrapper,%,$(shell command -v nvcc_wrapper 2>/dev/null))
+  ifeq ($(wildcard $(KOKKOS_HOME)/include/Kokkos_Core.hpp),)
+    $(error No Kokkos install found from nvcc_wrapper on PATH; pass KOKKOS_HOME=<install root> explicitly)
+  endif
+  KOKKOS_INC  := -I$(KOKKOS_HOME)/include
+  KOKKOS_LIB  := -L$(KOKKOS_HOME)/lib -lkokkoscore -lkokkoscontainers \
+                 -Wl,-rpath,$(KOKKOS_HOME)/lib
+  # Detected on the GPU path only. A CPU build must still succeed on a host
+  # where nvidia-smi is unavailable.
+  GPU_CC      := $(shell nvidia-smi --query-gpu=compute_cap --format=csv,noheader \
+                   2>/dev/null | head -1 | tr -d '.')
+  ifeq ($(GPU_CC),)
+    $(error Could not detect compute capability; pass GPU_CC=NN explicitly)
+  endif
+  CXX         := $(KOKKOS_HOME)/bin/nvcc_wrapper
+  # -arch: without it nvcc_wrapper compiles for its own default architecture.
+  CXXFLAGS    := -O2 -std=c++17 --extended-lambda --expt-relaxed-constexpr \
+                 -arch=sm_$(GPU_CC) $(KOKKOS_INC) -DUSE_KOKKOS
+  LDLIBS      := $(KOKKOS_LIB) -lcudart -lcuda
 else
-  CONFIG   := cpu
-  CXX      := g++
-  CXXFLAGS := -O2 -std=c++17
-  LDLIBS   :=
+  CONFIG      := cpu
+  CXX         := g++
+  CXXFLAGS    := -O2 -std=c++17
+  LDLIBS      :=
 endif
 
 OBJDIR := $(NSIGHT_AI_PORT_BUILD_DIR)/$(CONFIG)/obj
@@ -129,6 +162,12 @@ $(OBJDIR)/%.o: %.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 ```
 
+- `-arch=sm_$(GPU_CC)` makes the build match the GPU it runs on. With
+  Kokkos 4.7 and CUDA 12.9, on a GPU of a newer architecture than the
+  wrapper's default, a program built without the flag stopped at its
+  first kernel with `cudaErrorUnsupportedPtxVersion`; built with it,
+  the same program ran. Keep the flag on every `nvcc_wrapper` compile
+  line, the standalone tests' included.
 - Add `$(wildcard src/*/kokkos/*.o)` to the archive/link explicitly —
   `src/*.o` does not match nested `kokkos/` objects.
 - Export variables to sub-makes when the tree uses recursive Make.
@@ -138,7 +177,7 @@ $(OBJDIR)/%.o: %.cpp
   rather than a brittle exact-match `ifeq`:
   ```makefile
   ifneq (,$(findstring nvcc_wrapper,$(CXX)))
-    CXXFLAGS += --extended-lambda --expt-relaxed-constexpr
+    CXXFLAGS += --extended-lambda --expt-relaxed-constexpr -arch=sm_$(GPU_CC)
   endif
   ```
 - After the first build of each configuration, confirm the compiler that
@@ -223,6 +262,8 @@ switch modes — surface the deviation to the user.
 - Using C++20-only syntax (Kokkos 4 targets C++17; Kokkos 5 needs
   C++20 — not targeted here).
 - Hardcoding `cc70/cc80` or x86-only arch on aarch64 (Grace Hopper).
+- An `nvcc_wrapper` compile line in a Make build without the detected
+  `-arch=sm_NN`, or a fixed Kokkos install path in the Makefile.
 - Adding `make clean` / wiping objects on every build.
 - `?=` for compiler variables, which lets a stale ambient `CXX` silently
   take over the build.
