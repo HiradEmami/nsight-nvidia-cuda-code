@@ -162,7 +162,7 @@ if [ "$(id -u)" -ne 0 ]; then
     if sudo -n true 2>/dev/null; then
         SUDO="sudo"
     else
-        die "Needs root. From Windows: wsl -d <distro> -u root -- bash dev/wsl-toolchain/remove.sh --yes"
+        die "Needs root. From Windows, with the options you gave here: wsl -d <distro> -u root -- bash dev/wsl-toolchain/remove.sh --yes"
     fi
 fi
 

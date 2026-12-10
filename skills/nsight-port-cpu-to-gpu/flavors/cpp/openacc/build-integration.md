@@ -487,8 +487,8 @@ another, with the user's approval:
    build's output must show a `Building C object` or `Building CXX
    object` line for every source. After the build, the transfer check
    must hold: `NVCOMPILER_ACC_NOTIFY=2` on the test prints no `upload` /
-   `download` line in `managed` other than a reduction variable's
-   ([Reductions](patterns.md#reductions)).
+   `download` line in `managed` or `unified` other than a reduction
+   variable's ([Reductions](patterns.md#reductions)).
 6. For every function with `phases.accelerate: true`, re-run Phase 4c
    steps 4 and 5 (`-Minfo=accel`, lint), Phase 4d's verify, and Phase
    4e's dual-path verification.
