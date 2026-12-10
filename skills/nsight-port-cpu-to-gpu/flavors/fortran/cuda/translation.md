@@ -622,16 +622,18 @@ host-device copy the program asks the CUDA runtime for, and count:
 source .nsight-ai-port/env.sh && \
   USE_CUDA=1 bash .nsight-ai-port/build_correctness.sh
 source .nsight-ai-port/env.sh
+VERIFY_TIMEOUT=$(sed -nE 's/.*"verify_timeout": *([0-9]+).*/\1/p' .nsight-ai-port/config.json)
+VERIFY_TIMEOUT=${VERIFY_TIMEOUT:-600}                                              # seconds
 V="$NSIGHT_AI_PORT_BUILD_DIR/gpu/verify_{function}.txt"
 P="$NSIGHT_AI_PORT_BUILD_DIR/gpu/proof_{function}"
 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" > "$V" 2>&1; echo "exit $?"
 grep -cx 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}' "$V"                          # marker: 1
 grep -E 'VERIFICATION|TEST|CUDA' "$V"                                              # every label PASSED, no CUDA line
-timeout 300 nsys profile --trace=cuda --force-overwrite=true -o "$P" \
+timeout "$VERIFY_TIMEOUT" nsys profile --trace=cuda --force-overwrite=true -o "$P" \
   "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" > "$P.log" 2>&1; echo "nsys exit $?"
 nsys stats --report cuda_api_sum --format csv --force-export=true "$P.nsys-rep" > "$P.csv" 2>&1
 awk -F, '$9 ~ /^cu(da)?LaunchKernel/ {n += $3} END {print "launches: " n+0}' "$P.csv"    # N x (K + R)
-awk -F, '$9 ~ /^cu(da)?Memcpy/ {n += $3} END {print "transfers: " n+0}' "$P.csv"        # separate: N x (C + 2R); managed: N x 2R
+awk -F, '$9 ~ /^cu(da)?Memcpy/ {n += $3} END {print "transfers: " n+0}' "$P.csv"        # separate: N x (C + 2R); managed: N x 2R + S
 ```
 
 Work out the expected counts first, from the test and the translated
@@ -643,11 +645,12 @@ file:
 | `K` | kernel launches (`call ...<<<...>>>`) plus `!$cuf kernel do` loops without a reduction (a device-to-device copy loop, for example) that `{function}_cuda_device` runs per call |
 | `R` | `!$cuf kernel do` loops with a reduction (a scalar that accumulates across iterations, [Reductions](patterns.md#reductions)) that `{function}_cuda_device` runs per call |
 | `C` | array assignments between a host and a device array (`x_d = x`, `x = x_d`) `{function}_cuda_host` runs per call |
+| `S` | `allocate` statements of allocatable module arrays the test runs; in `managed` each adds one `cudaMemcpyToSymbol` ([Data](patterns.md#data-what-each-kind-of-array-does)); `0` when the test allocates no module array |
 
 | Count | `separate` | `managed` |
 |-------|------------|-----------|
 | launches | `N × (K + R)` | `N × (K + R)` |
-| transfers | `N × (C + 2R)` | `N × 2R` |
+| transfers | `N × (C + 2R)` | `N × 2R + S` |
 
 Each `!$cuf kernel do` reduction loop is one launch and two copies in
 both modes (measured: [Reductions](patterns.md#reductions)); a
@@ -684,7 +687,11 @@ counts.
   look at `$P.log`. When it says the report holds no CUDA trace data,
   the capture failed (it happens now and then on WSL 2): run the
   capture and the two counts again. Any other message is a broken run:
-  read it.
+  read it. **`nsys exit 124`** is `timeout` stopping the capture after
+  `verify_timeout` seconds (`config.json`, default 600): the counts are
+  not valid. A run that is slow under tracing but still progressing:
+  raise `verify_timeout` and capture again; a run that hangs: see
+  [Test hangs](../../../references/verification-guide.md#test-hangs).
 - **Marker count above `1`**, in a single-process run: the `save` flag
   is missing; fix the marker. Under MPI, the verification guide's
   [GPU Execution Marker](../../../references/verification-guide.md#gpu-execution-marker)
@@ -851,10 +858,12 @@ source .nsight-ai-port/env.sh && \
 #    (run_stdout.txt), then launches and transfers from a capture of
 #    the same run
 source .nsight-ai-port/env.sh
+VERIFY_TIMEOUT=$(sed -nE 's/.*"verify_timeout": *([0-9]+).*/\1/p' .nsight-ai-port/config.json)
+VERIFY_TIMEOUT=${VERIFY_TIMEOUT:-600}                                              # seconds
 P="$NSIGHT_AI_PORT_BUILD_DIR/gpu/proof_run"
 USE_CUDA=1 bash .nsight-ai-port/run_correctness.sh; echo "exit $?"
 grep -cx 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}' run_stdout.txt                # marker: 1
-USE_CUDA=1 timeout 300 nsys profile --trace=cuda --force-overwrite=true -o "$P" \
+USE_CUDA=1 timeout "$VERIFY_TIMEOUT" nsys profile --trace=cuda --force-overwrite=true -o "$P" \
   bash .nsight-ai-port/run_correctness.sh > "$P.log" 2>&1; echo "nsys exit $?"
 nsys stats --report cuda_api_sum --format csv --force-export=true "$P.nsys-rep" > "$P.csv" 2>&1
 awk -F, '$9 ~ /^cu(da)?LaunchKernel/ {n += $3} END {print "launches: " n+0}' "$P.csv"    # M x (K + R) or more
@@ -891,8 +900,10 @@ larger than `D`, capture the active problem's performance run instead
 source .nsight-ai-port/env.sh && \
   USE_CUDA=1 bash .nsight-ai-port/build_performance.sh
 source .nsight-ai-port/env.sh
+VERIFY_TIMEOUT=$(sed -nE 's/.*"verify_timeout": *([0-9]+).*/\1/p' .nsight-ai-port/config.json)
+VERIFY_TIMEOUT=${VERIFY_TIMEOUT:-600}                                              # seconds
 P="$NSIGHT_AI_PORT_BUILD_DIR/gpu/proof_perf"
-USE_CUDA=1 timeout 300 nsys profile --trace=cuda --force-overwrite=true -o "$P" \
+USE_CUDA=1 timeout "$VERIFY_TIMEOUT" nsys profile --trace=cuda --force-overwrite=true -o "$P" \
   bash .nsight-ai-port/run_performance.sh > "$P.log" 2>&1; echo "nsys exit $?"
 nsys stats --report cuda_api_sum --format csv --force-export=true "$P.nsys-rep" > "$P.csv" 2>&1
 awk -F, '$9 ~ /^cu(da)?Memcpy/ {n += $3} END {print "transfers: " n+0}' "$P.csv"        # D + M x 2R

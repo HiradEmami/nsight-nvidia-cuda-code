@@ -28,6 +28,7 @@ metadata:
     - openmp
     - cuda
     - kokkos
+    - stdpar
   languages:
     - fortran
     - cpp

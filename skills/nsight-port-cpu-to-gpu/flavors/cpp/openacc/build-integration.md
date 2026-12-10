@@ -55,6 +55,7 @@ Record in `.nsight-ai-port/build_notes.txt` before editing the build:
 
 ```text
 INCLUDE_GUARD: USE_OPENACC (or config.json:include_guard)
+GUARD_NAME_FREE: <yes, from the check below>
 NVCXX: <command -v nvc++>, version=<first line of nvc++ --version>
 CPU_CXX: <the project's compiler and flags, unchanged on the CPU path>
 CPU_CC: <the project's C compiler and flags, or "no C sources">
@@ -68,6 +69,36 @@ BUILD_TREES: $NSIGHT_AI_PORT_BUILD_DIR/cpu, $NSIGHT_AI_PORT_BUILD_DIR/gpu
 RUN_BINARY: $NSIGHT_AI_PORT_BUILD_DIR/<cpu|gpu>/<program>
 NVTX_INC: <$NSIGHT_AI_PORT_NVTX_INC from env.sh, or "not needed"; see NVTX below>
 ```
+
+Check that the project does not already use the switch's name:
+
+```bash
+grep -rnw --exclude-dir=.git --exclude-dir=.nsight-ai-port USE_OPENACC . | head
+```
+
+No output: the name is free. Any output: stop before editing the
+build, show the lines to the user and ask for another name for the
+macro, for example `USE_GPU_PORT`, and write it to
+`config.json:include_guard`. The new name replaces `USE_OPENACC` in the
+C/C++ macro and the build-file variable only: the `#ifdef` guards, the
+define (`-DUSE_GPU_PORT`; CMake: `add_compile_definitions(USE_GPU_PORT)`),
+the Make variable (`USE_GPU_PORT ?= 0` and both `ifeq ($(USE_GPU_PORT),1)`
+lines) or the CMake option (`option(USE_GPU_PORT ...)` and both
+`if(USE_GPU_PORT)`), and the commands that name it below.
+
+The scripts' switch keeps its name: every guide runs
+`USE_OPENACC=1 bash .nsight-ai-port/build_correctness.sh`. Make: the build
+script becomes
+
+```bash
+#!/usr/bin/env bash
+set -e
+cd "$NSIGHT_AI_PORT_SOURCE_DIR"
+env -u USE_OPENACC make -j USE_GPU_PORT="${USE_OPENACC:-0}"
+```
+
+CMake: in the build script below, write `-DUSE_GPU_PORT=ON` in place of
+`-DUSE_OPENACC=ON`; its `if` test on `${USE_OPENACC:-0}` stays.
 
 Detect the compute capability; never hardcode it:
 

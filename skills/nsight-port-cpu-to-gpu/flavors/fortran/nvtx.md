@@ -26,20 +26,33 @@ whatever `$FC` is, since the library ships with the SDK.
 ```bash
 COMPILER="${FC:-nvfortran}"
 
+# Search the directory above the compiler's bin, then one level higher
+# unless that is "/". "|| true": find exits 1 on any unreadable directory,
+# which under set -e and pipefail would end the script here.
+find_sdk_lib() {   # find_sdk_lib <compiler-bin-dir> <library-file-name>
+  local up1 up2 hit
+  up1=$(cd "$1/.." 2>/dev/null && pwd) || return 0
+  hit=$(find "$up1" -maxdepth 6 -name "$2" \( -type f -o -type l \) 2>/dev/null | head -1 || true)
+  up2=$(dirname "$up1")
+  if [ -z "$hit" ] && [ "$up2" != / ]; then
+    hit=$(find "$up2" -maxdepth 6 -name "$2" \( -type f -o -type l \) 2>/dev/null | head -1 || true)
+  fi
+  printf '%s\n' "$hit"
+}
+SDK_BIN=$(dirname "$(command -v nvfortran || command -v "$COMPILER")")
+
 # Prefer NVTX3 interop (CUDA 13+)
 NVTX_LIB=$("$COMPILER" -print-file-name=libnvtx3interop.so 2>/dev/null || true)
 if [ -z "$NVTX_LIB" ] || [ ! -f "$NVTX_LIB" ]; then
   # -print-file-name may return empty or a bare filename — search SDK tree
-  SDK_BIN=$(dirname "$(command -v nvfortran || command -v "$COMPILER")")
-  NVTX_LIB=$(find "$SDK_BIN"/../.. -maxdepth 6 -name libnvtx3interop.so \( -type f -o -type l \) 2>/dev/null | head -1)
+  NVTX_LIB=$(find_sdk_lib "$SDK_BIN" libnvtx3interop.so)
 fi
 if [ -n "$NVTX_LIB" ] && [ -f "$NVTX_LIB" ]; then
   NVTX_LINK=-lnvtx3interop
 else
   NVTX_LIB=$("$COMPILER" -print-file-name=libnvToolsExt.so 2>/dev/null || true)
   if [ -z "$NVTX_LIB" ] || [ ! -f "$NVTX_LIB" ]; then
-    SDK_BIN=$(dirname "$(command -v nvfortran || command -v "$COMPILER")")
-    NVTX_LIB=$(find "$SDK_BIN"/../.. -maxdepth 6 -name libnvToolsExt.so \( -type f -o -type l \) 2>/dev/null | head -1)
+    NVTX_LIB=$(find_sdk_lib "$SDK_BIN" libnvToolsExt.so)
   fi
   NVTX_LINK=-lnvToolsExt
 fi

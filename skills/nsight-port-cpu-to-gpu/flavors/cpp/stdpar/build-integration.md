@@ -220,8 +220,11 @@ ifneq ($(NSIGHT_AI_PORT_NVTX_INC),)
   INCLUDES += -I$(NSIGHT_AI_PORT_NVTX_INC)
 endif
 # Any header change rebuilds every object; so does any Makefile change,
-# which is how a new MEMORY_MODE reaches objects already built.
-HDRS        := $(wildcard src/*/*.hpp src/*/*.h src/*/stdpar/*.hpp stdpar/test/*.hpp) \
+# which is how a new MEMORY_MODE reaches objects already built. One glob
+# per project directory in INCLUDES: {parent}/*.hpp {parent}/*.h {parent}/stdpar/*.hpp
+# stdpar/test/*.hpp; sources at the source root ({parent} = .) give
+# *.hpp *.h stdpar/*.hpp stdpar/test/*.hpp.
+HDRS        := $(wildcard src/physics/*.hpp src/physics/*.h src/physics/stdpar/*.hpp stdpar/test/*.hpp) \
                Makefile
 
 ifeq ($(USE_STDPAR),1)

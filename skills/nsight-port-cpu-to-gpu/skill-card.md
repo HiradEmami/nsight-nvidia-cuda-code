@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 CC-BY-4.0 AND Apache-2.0 <br>
 ## Use Case: <br>
-Developers and HPC engineers use this skill to port Fortran and C++ applications to NVIDIA GPUs through an iterative, profile-guided round loop with per-function numerical verification against the original code. <br>
+Developers and HPC engineers use this skill to port Fortran, C and C++ applications to NVIDIA GPUs through an iterative, profile-guided round loop with per-function numerical verification against the original code. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>

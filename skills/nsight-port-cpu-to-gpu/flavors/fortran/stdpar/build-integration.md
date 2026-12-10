@@ -270,8 +270,10 @@ ifneq ($(NSIGHT_AI_PORT_NVTX_LIBDIR),)
             -Wl,-rpath,$(NSIGHT_AI_PORT_NVTX_LIBDIR)
 endif
 # Any change to the Makefile or an include file rebuilds every object;
-# that is how a new MEMORY_MODE reaches objects already built.
-DEPS        := Makefile $(wildcard src/*.inc src/*/*.inc)
+# that is how a new MEMORY_MODE reaches objects already built. One glob
+# per project directory that holds include files: {parent}/*.inc;
+# sources at the source root ({parent} = .) give *.inc.
+DEPS        := Makefile $(wildcard src/*.inc src/physics/*.inc)
 
 ifeq ($(USE_STDPAR),1)
   SRCS += $(STDPAR_SRCS)

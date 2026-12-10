@@ -7,7 +7,7 @@
   "display_name": "C++ standard parallelism",
   "compiler": "nvc++",
   "supports_memory_mode": false,
-  "memory_note": "managed or unified only; separate is not available for stdpar",
+  "memory_note": "managed or unified only; separate is not available for stdpar; unified (-gpu=mem:unified) builds but was not verified: on the test platform (WSL 2) its programs stop at start-up",
   "cxx_standard": "c++20",
   "gpu_flag_note": "nvc++: -stdpar=gpu -gpu=ccNN,mem:managed|unified (never mem:separate). C sources: nvc -gpu=ccNN,mem:managed|unified (nvc has no -stdpar)."
 }

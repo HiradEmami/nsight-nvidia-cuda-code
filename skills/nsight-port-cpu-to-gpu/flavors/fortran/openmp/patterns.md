@@ -88,6 +88,17 @@ mapping is suppressed:
 !$omp requires unified_shared_memory
 ```
 
+> **Note (`managed`, measured on `nvfortran` 25.7):** in a
+> `-mp=gpu -gpu=mem:managed` build this line stopped the compile with
+> `NVFORTRAN-F-1277-OpenMP unified_shared_memory clause is used in the
+> requires construct but the application is not compiled with
+> -gpu=unified`; the same module without it built and printed the right
+> sum. When your compiler rejects it in `managed` mode, leave it out of
+> every file and keep `-gpu=mem:managed`; this overrides every other
+> place in this pack that asks for the line in `managed` mode. See
+> "Compiler check for `managed`" in
+> [setup-guide.md](../../../references/setup-guide.md#memory-mode--compiler-flags).
+
 Then write **compute directives only**:
 
 ```fortran

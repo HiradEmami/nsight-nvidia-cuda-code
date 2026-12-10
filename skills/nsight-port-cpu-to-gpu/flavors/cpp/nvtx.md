@@ -169,12 +169,26 @@ append `|| true`** to `-print-file-name` (it may exit non-zero under
 
 ```bash
 CXX_COMP="${CXX:-g++}"
+# Search the directory above nvcc's bin, then one level higher unless that
+# is "/". "|| true": find exits 1 on any unreadable directory, which under
+# set -e and pipefail would end the script here.
+find_sdk_lib() {   # find_sdk_lib <compiler-bin-dir> <library-file-name>
+  local up1 up2 hit
+  up1=$(cd "$1/.." 2>/dev/null && pwd) || return 0
+  hit=$(find "$up1" -maxdepth 6 -name "$2" \( -type f -o -type l \) 2>/dev/null | head -1 || true)
+  up2=$(dirname "$up1")
+  if [ -z "$hit" ] && [ "$up2" != / ]; then
+    hit=$(find "$up2" -maxdepth 6 -name "$2" \( -type f -o -type l \) 2>/dev/null | head -1 || true)
+  fi
+  printf '%s\n' "$hit"
+}
 NVTX_LINK=-lnvtx3interop
 NVTX_LIB=$("$CXX_COMP" -print-file-name=libnvtx3interop.so 2>/dev/null || true)
 if [ ! -f "$NVTX_LIB" ]; then
   NVCC_PATH=$(command -v nvcc || true)
-  SDK_ROOT="${NVCC_PATH%/bin/nvcc}"
-  NVTX_LIB=$(find "$SDK_ROOT"/.. -maxdepth 6 -name libnvtx3interop.so \( -type f -o -type l \) 2>/dev/null | head -1)
+  if [ -n "$NVCC_PATH" ]; then
+    NVTX_LIB=$(find_sdk_lib "$(dirname "$NVCC_PATH")" libnvtx3interop.so)
+  fi
 fi
 if [ ! -f "$NVTX_LIB" ]; then
   echo "libnvtx3interop.so not found; try -lnvToolsExt" >&2

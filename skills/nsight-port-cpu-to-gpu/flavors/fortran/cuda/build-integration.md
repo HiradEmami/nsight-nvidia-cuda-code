@@ -257,8 +257,10 @@ ifneq ($(NSIGHT_AI_PORT_NVTX_LIBDIR),)
             -Wl,-rpath,$(NSIGHT_AI_PORT_NVTX_LIBDIR)
 endif
 # Any change to the Makefile or an include file rebuilds every object;
-# that is how a new MEMORY_MODE reaches objects already built.
-DEPS        := Makefile $(wildcard src/*.inc src/*/*.inc)
+# that is how a new MEMORY_MODE reaches objects already built. One glob
+# per project directory that holds include files: {parent}/*.inc;
+# sources at the source root ({parent} = .) give *.inc.
+DEPS        := Makefile $(wildcard src/*.inc src/physics/*.inc)
 
 ifeq ($(USE_CUDA),1)
   SRCS += $(CUDA_SRCS)
@@ -614,7 +616,8 @@ it from `config.json`) must equal `config.json:memory_mode`.
   called, allocated in a unit the GPU build compiles, reaches the
   kernels without a copy; any other actual argument is copied
   ([Data](patterns.md#data-what-each-kind-of-array-does)).
-- `unified` (no run backs this rule: `unified` was not run) needs HMM
+- `unified` (not verified: on WSL 2 a `unified` binary was built and
+  stopped at start-up, so no port ran in this mode) needs HMM
   or a coherent platform (Grace Hopper). Where the
   platform lacks it, every `-gpu=mem:unified` binary stops at start-up
   with `Accelerator Fatal Error: The application was compiled with

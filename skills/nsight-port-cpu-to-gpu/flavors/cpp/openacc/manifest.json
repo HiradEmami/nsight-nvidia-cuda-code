@@ -7,6 +7,7 @@
   "display_name": "C/C++ + OpenACC",
   "compiler": "nvc++",
   "supports_memory_mode": true,
+  "memory_note": "separate or managed; unified (-gpu=mem:unified) builds but was not verified: on the test platform (WSL 2) its programs stop at start-up",
   "cxx_standard": "c++17",
   "gpu_flag_note": "nvc++: -acc=gpu. C sources: nvc -acc=gpu."
 }

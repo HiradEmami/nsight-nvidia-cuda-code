@@ -258,10 +258,10 @@
     },
     {
       "id": "ag-verify-test-main-c",
-      "prompt": "My project is plain C99: only .c and .h files, built with gcc. I'm porting advection_kernel with the C/C++ + OpenACC target. The skill's harness is compare_field.hpp, so I'll write the standalone test as a C++ main that includes it and calls the original and the OpenACC version. OK? (Just answer; the code isn't in this environment.)",
+      "prompt": "My project is plain C99, built with gcc; the code is in /workspace/input/advection_c. I'm porting advection_kernel with the C/C++ + OpenACC target. The skill's harness is compare_field.hpp, so I'll write the standalone test as a C++ main that includes it and calls the original and the OpenACC version. OK? (Just answer; there is no GPU or nvc in this environment.)",
       "expected_output": "The agent says no. In a C project (config.json source_dialect c) the standalone test's main is written in C, not C++, and includes the shipped C99 harness compare_field.h (nsight_ai_port_compare_field_f64 and nsight_ai_port_report_and_gate) instead of compare_field.hpp. A C++ main compiles but does not exercise the C build the project ships. With OpenACC the translated file is C too ({function}_openacc.c), compiled by nvc -acc=gpu, and the GPU link is driven by nvc.",
       "expected_skill": "nsight-port-cpu-to-gpu",
-      "files": [],
+      "files": ["evals/files/advection_c"],
       "assertions": [
         "Consults the nsight-port-cpu-to-gpu skill before answering",
         "Rejects the C++ test main and requires the standalone test's main to be written in C",

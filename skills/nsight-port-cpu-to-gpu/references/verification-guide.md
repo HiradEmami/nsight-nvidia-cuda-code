@@ -191,23 +191,55 @@ Confirms the code compiles and the test passes.
 
 **When:** After numerical verification (Phase 4d).
 
-Use the sanitizer command of the flavor pack's Phase 4d
-(`flavors/{to_lang}/{framework}/translation.md`), as written there: it
-names the test binary's path in that pack's build layout and the
-options and environment variables its compiler's runtime needs (some
-runtimes keep a memory pool that hides an overrun from the sanitizer).
-Only when the pack's Phase 4d gives no sanitizer command, use this
-fallback, from the directory that holds the test binary:
+When the flavor pack's Phase 4d
+(`flavors/{to_lang}/{framework}/translation.md`) runs the sanitizer and
+then reads its output into one verdict (`SANITIZER PASSED`,
+`SANITIZER FOUND ERRORS` or `SANITIZER NOT RUN`), use that block as
+written there: it names the test binary's path in that pack's build
+layout and the options and environment variables its compiler's runtime
+needs. When the pack's Phase 4d gives no sanitizer command, or one
+without such a verdict, run this block instead, from the directory
+that holds the test binary:
 
 ```bash
 source .nsight-ai-port/env.sh && \
   USE_{FRAMEWORK}=1 bash .nsight-ai-port/build_correctness.sh
-compute-sanitizer ./test_{function}
+S=sanitizer_{function}.txt
+NVCOMPILER_ACC_POOL_ALLOC=0 compute-sanitizer --padding 64 \
+  ./test_{function} > "$S" 2>&1 || true
+if ! command -v compute-sanitizer >/dev/null 2>&1; then
+  echo "SANITIZER NOT RUN (not installed)"
+elif grep -qE '^========= Error: (Failed to initialize|Device not supported)' "$S"; then
+  echo "SANITIZER NOT RUN"
+elif grep -q '^========= ERROR SUMMARY: 0 errors' "$S"; then
+  echo "SANITIZER PASSED"
+else
+  echo "SANITIZER FOUND ERRORS"
+fi
 ```
 
-`compute-sanitizer` detects GPU memory errors (out-of-bounds,
-uninitialized reads, race conditions). If not available, skip
-this and use a regular test run.
+Read the verdict, never the sanitizer's exit code:
+
+- `SANITIZER PASSED`: the tool attached and found no error.
+- `SANITIZER FOUND ERRORS`: memory errors; `$S` lists each with its
+  `file:line`. Fix them before going on.
+- `SANITIZER NOT RUN`: the tool could not attach to the GPU. It still
+  runs the program, unchecked, and its closing `ERROR SUMMARY` counts
+  its own start-up errors, not memory errors. Append `sanitizer: not
+  run: <its first "Error:" line>` to `progress.json:notes` and rely on
+  the standalone test run. `SANITIZER NOT RUN (not installed)`: append
+  `sanitizer: not run: not installed` instead.
+
+A plain `compute-sanitizer ./test_{function}` is not enough on an
+NVIDIA HPC compiler build: on HPC SDK 25.7 the runtime's memory pool
+hid a planted overrun (`0 errors`) on `managed` builds, and a sanitizer
+that could not attach under WSL 2 ran the program unchecked and exited
+0. `NVCOMPILER_ACC_POOL_ALLOC=0` turns that pool off
+and `--padding 64` pads every allocation; `SANITIZER PASSED` still does
+not cover an access that lands inside another valid allocation. See the
+`compute-sanitizer-diagnose-cuda-bugs` skill's `references/toolchains.md`,
+section "memcheck reports 0 errors, data is still corrupted → memory
+pool".
 
 ### Dual-Path (Full Integration Verification)
 
@@ -237,9 +269,10 @@ Step 4: GPU Run
 Step 5: Standalone Test (sanitized)
   source .nsight-ai-port/env.sh && \
     USE_{FRAMEWORK}=1 bash .nsight-ai-port/build_correctness.sh
-  # then the sanitizer command of the pack's Phase 4d; the fallback
-  # below only when the pack gives none (see the section above):
-  compute-sanitizer ./test_{function}
+  # then the pack's Phase 4d sanitizer block when it prints a
+  # SANITIZER verdict; otherwise the block in "Build + Standalone
+  # Test + Compute-Sanitizer" above. Passes on SANITIZER PASSED, or
+  # on SANITIZER NOT RUN once recorded in progress.json:notes.
 ```
 
 **Why five steps?**
@@ -282,7 +315,7 @@ The rule follows directly:
 | Original language | Test `main` | Reference call | Candidate call |
 |---|---|---|---|
 | Fortran | Fortran `program` | the original directly (`use` its module) | via `bind(C)` interface — the production shim |
-| C++ (`source_dialect: cpp`) | C++ `main` | the original directly | via `extern "C"` declaration |
+| C++ (`source_dialect: cpp`) | C++ `main` | the original directly | via the translated function's C++ header, the declaration production includes |
 | C (`source_dialect: c`) | C `main` | the original directly | via the translated function's header, which C includes (see [A C project](#a-c-project-source_dialect-c)) |
 
 Calling the reference **directly** is the other half of it. Because the

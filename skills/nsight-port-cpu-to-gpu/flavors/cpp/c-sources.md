@@ -207,8 +207,9 @@ $(C_BINDIR)/test_{function}: $(call c_obj,$(C_TEST)) $(PORT_OBJS)
 project({project} C CXX)
 ```
 
-Then, after the part of the pack's CMake block that defines the option
-and the guard, add the targets. `{gpu_library}` is the library target
+Then, after the part of the pack's CMake block that ends at its first
+`endif()` (the part that defines the option and the guard), add the
+targets. `{gpu_library}` is the library target
 the pack's block links (its `target_link_libraries` line):
 
 ```cmake
@@ -246,8 +247,15 @@ form: one whose build compiles CUDA with `nvcc` and links with `g++`,
 and one whose build compiles and links with the `nvcc_wrapper`
 compiler wrapper and needs the initialize and finalize calls above.
 For each, the build file was the pack's own pattern followed by the
-blocks above, taken from this file with the placeholders filled in and
-nothing else added:
+blocks above, taken from this file with the placeholders filled in.
+Three things were added that these blocks do not give: in the wrapper
+pack's Make pattern, its library install-path variable was set to that
+host's install path; the CMake run of the `nvcc` pack began with a
+`cmake_minimum_required` line, standing in for the project's own
+CMake file (the fixture has none); and the initialize and finalize
+declarations of [Setup and teardown](#a-pack-with-no-c-form) were
+written into the header by the run script. The wrapper's `-arch` flag
+is described below.
 - Make, on a fresh tree, the CPU path first: `gcc` compiled the three
   C files, `g++` linked, and the test and the program passed. On the
   GPU path the compiler check counted `gcc` for the C files, the pack's
@@ -261,16 +269,14 @@ nothing else added:
   pattern stopped at its first kernel with
   `cudaErrorUnsupportedPtxVersion` on that host.
 - CMake, with the project line and the targets block above after the
-  part of the pack's block that ends at its first `endif()`: the CPU
+  part of the pack's CMake block that ends at its first `endif()` (the
+  part that defines the option and the guard): the CPU
   configuration's test passed, and the GPU configuration's test printed
   `VERIFICATION PASSED`, the program printed the marker, and the
   sanitizer ended `ERROR SUMMARY: 0 errors`. With the CUDA toolkit's
-  `CUDA::cudart` target the GPU binaries ran only with the CUDA library
-  directory on `LD_LIBRARY_PATH`: they were linked without a run path.
-
-Before the `%.c` rule existed, the first pack's Make pattern with the
-C objects left to Make's built-in rule printed `TEST PASSED` with no
-`VERIFICATION` line, and its GPU program printed no marker.
+  `CUDA::cudart` target the GPU binaries ran on that host only with the
+  CUDA library directory on `LD_LIBRARY_PATH`: they were linked without
+  a run path.
 
 A pack whose build gives C sources `nvc` on the GPU path was run in
 `managed`: the standalone test printed `VERIFICATION PASSED`; the same

@@ -593,7 +593,8 @@ Read `supports_memory_mode` in the flavor manifest:
 >    add no explicit copies. Runs on **any** CUDA GPU, discrete
 >    included. OpenACC: `-gpu=mem:managed`. OpenMP:
 >    `-gpu=mem:managed` + `!$omp requires
->    unified_shared_memory` (Fortran), `-gpu=mem:managed` only
+>    unified_shared_memory` (Fortran; see the compiler check under
+>    "Memory mode → compiler flags"), `-gpu=mem:managed` only
 >    (C/C++). Kokkos: `Kokkos::SharedSpace`
 >    Views (Kokkos 4). CUDA: `cudaMallocManaged` (no
 >    `cudaMemcpy`). Requires
@@ -649,6 +650,33 @@ Map the choice to `memory_mode`:
 
 Default: `"managed"`.
 
+**Check the platform first** when the manifest's `compiler` is an NVIDIA
+HPC compiler (`nvc`, `nvc++` or `nvfortran`), before recommending:
+
+```bash
+nvaccelinfo | grep 'Concurrent Managed Memory'
+```
+
+- It prints `No`: tell the user, before the question, that on this
+  platform the host and the GPU cannot use managed memory at the same
+  time, so in `managed` mode every GPU region or kernel call pays a
+  fixed cost. Measured with HPC SDK 25.7 under WSL 2 (a platform that
+  prints `No`), on the 1-D advection fixtures at 32768 cells and 32768
+  steps: the `managed` ports took 113 to 264 s, against 1.2 to 3.3 s
+  for the CPU build. Then, if the manifest has
+  `supports_memory_mode: true`, recommend `separate`: ask the question
+  with "(recommended)" on choice 2 instead of choice 1. If it has
+  `supports_memory_mode: false`, recommend no mode: ask without
+  "(recommended)" and give the user the three choices the pack's
+  `patterns.md`, section "Calls inside a loop", lists for `No` (accept
+  the cost in `managed`, `unified` on a platform that supports it, or a
+  different target that has a `separate` mode).
+- It prints `Yes`, prints nothing, or `nvaccelinfo` is not installed:
+  recommend as below. No run backs this branch: the machine the packs
+  were verified on prints `No`.
+
+The next two paragraphs apply only when the check did not print `No`.
+
 **Recommend `managed` unless the user says otherwise.** It removes the
 largest source of hand-written, easy-to-get-wrong code in a port —
 every copy direction, every residency lifetime, every stale-data bug —
@@ -666,7 +694,8 @@ Choose `separate` when there is a concrete reason, not by default:
 
 - Profiling shows page-migration cost dominating — heavy HtoD/DtoH
   traffic or high migration counts for data that could simply stay
-  resident. This is a **Round N** finding, not a setup-time guess.
+  resident. This is a **Round N** finding, not a setup-time guess,
+  except on a platform where the check above printed `No`.
 - The project already has hoisted data regions or explicit device
   buffers, so matching the existing style is less churn than converting
   the allocation sites.
@@ -678,9 +707,9 @@ a later profiling round shows migration overhead, switch the mode and
 re-run the affected phases. The steps are in the pack's
 `flavors/{to_lang}/{framework}/build-integration.md`, section "Changing
 the memory mode", where the pack has one.
-Starting from `managed` and specializing after measurement is cheaper
-than hand-writing transfers up front and discovering they were
-unnecessary.
+Where the check above did not print `No`, starting from `managed` and
+specializing after measurement is cheaper than hand-writing transfers
+up front and discovering they were unnecessary.
 
 Record the choice in `config.json` and use it throughout
 Phases 4c–4e (subskill translate-function). The flavor pack's
@@ -755,7 +784,7 @@ flag must match `config.json:memory_mode` — do not set
 | `memory_mode` | nvfortran flags | Directives in GPU code |
 |---------------|-----------------|------------------------|
 | `separate` | `-mp=gpu -gpu=ccNN` | Hoisted `!$omp target data` / `enter data`; never per hot-call kernel |
-| `managed` | `-mp=gpu -gpu=ccNN,mem:managed` | **None** — compute only + `!$omp requires unified_shared_memory` |
+| `managed` | `-mp=gpu -gpu=ccNN,mem:managed` | **None** — compute only + `!$omp requires unified_shared_memory`, unless the compiler rejects it (below) |
 | `unified` | `-mp=gpu -gpu=ccNN,mem:unified` | **None** — compute only + `!$omp requires unified_shared_memory` |
 
 Example GPU flag line for unified mode on cc 9.0:
@@ -770,6 +799,19 @@ OpenMP default: arrays in a `target` region are implicitly mapped
 are hoisted, and unified/managed modes need `!$omp requires
 unified_shared_memory` to suppress those implicit maps. See
 `flavors/fortran/openmp/build-integration.md`.
+
+**Compiler check for `managed`:** `nvfortran` 25.7 (HPC SDK 25.7)
+rejected the directive in a `-mp=gpu -gpu=mem:managed` build:
+`NVFORTRAN-F-1277-OpenMP unified_shared_memory clause is used in the
+requires construct but the application is not compiled with
+-gpu=unified`, and the compile stopped (`nvc++` 25.7 stopped the same
+way, with `NVC++-S-0155`). The same module without the directive built,
+printed the right sum, and copied no array: `NVCOMPILER_ACC_NOTIFY=3`
+showed only the 8-byte reduction scalar moving, where a
+`-gpu=mem:separate` build of it moved the 8000-byte array both ways.
+When the compiler rejects the directive in `managed` mode, leave it out
+of every file and keep `-gpu=mem:managed`. Other compiler versions
+were not run.
 
 **C/C++ + Kokkos (nvcc_wrapper / nvc++, Kokkos 4 + C++17):**
 
@@ -825,7 +867,8 @@ without concurrent managed access. See
 
 **Use `-mp=gpu`, never `-fopenmp`**: on `nvc++`, `-fopenmp` and `-mp`
 build host threads only. A call inside a loop follows "Calls inside a
-loop" in `flavors/cpp/openmp/patterns.md`. See
+loop" in `flavors/cpp/openmp/patterns.md`, including its check for
+platforms without concurrent managed access. See
 `flavors/cpp/openmp/build-integration.md`.
 
 **C++ standard parallelism (nvc++, C++20):**
@@ -946,7 +989,7 @@ Use the template from `assets/progress-template.json`. Set:
 | `functions` | array | Per-function translation progress (seeded in Phase 1) |
 | `translated_functions` | array | `"file:function"` specs completed — **cumulative across problems and runs** |
 | `problems` | array | Per-problem progress — **cumulative across runs** (see below) |
-| `notes` | string | Free-form porting notes |
+| `notes` | string | Free-form porting notes. A keyed record a pack asks for (a line that starts with its key, e.g. `allocations:`) is one line of this string: records are separated by newlines (`\n` in the JSON), one record per line; removing a record deletes its line |
 
 The per-problem `plan`/`refactor`/`device_utils` flags, `functions[]`,
 and `current_round` describe the **active** problem. When a problem
@@ -1105,9 +1148,10 @@ The build pattern below applies to all build scripts.
 
 ### Build script pattern
 
-The build script **must read `USE_OPENACC` from its own
-environment** and translate it into whatever the build system
-needs. `USE_OPENACC` is passed directly to the script as a
+The build script **must read `USE_{FRAMEWORK}` (the upper-cased
+`config.json:framework`; `USE_OPENACC` in the examples below) from its
+own environment** and translate it into whatever the build system
+needs. `USE_{FRAMEWORK}` is passed directly to the script as a
 prefix variable (e.g. `USE_OPENACC=1 bash .nsight-ai-port/build_correctness.sh`),
 NOT set via `env.sh`.
 
@@ -1156,9 +1200,10 @@ Key rules:
 - The script must be **idempotent** (safe to run repeatedly).
 - It must exit non-zero on failure.
 - It should compile the **entire** project, not just one target.
-- The script reads `USE_OPENACC` (or the project's custom include guard)
-  from its environment and translates it into the build system's switch.
-  That translation lives in the build script, NOT in `env.sh`.
+- The script reads `USE_{FRAMEWORK}` from its environment and translates
+  it into the build system's switch, also when the project has a custom
+  include guard (see [Usage pattern](#usage-pattern)). That translation
+  lives in the build script, NOT in `env.sh`.
 - Compiler and flag **decisions** live in the Makefile/CMakeLists, not in
   the script and not in `env.sh` — see
   [verification-guide.md](verification-guide.md#the-build-system-owns-compiler-choice).
@@ -1448,9 +1493,27 @@ is exported into that process normally and is visible to the build
 script and everything it invokes. Placing it before `source` does NOT
 work — bash unwinds it when `source` returns.
 
-If the project uses a custom include guard (e.g. a project-prefixed
-`MYPROJ_OPENACC`), replace `USE_OPENACC` with that guard in
-the usage pattern and in the build scripts.
+If the project uses a custom include guard (`config.json:include_guard`,
+e.g. a project-prefixed `MYPROJ_OPENACC`), the guard replaces
+`USE_{FRAMEWORK}` in the macro (the `#ifdef` guards and the `-D`
+define) and in the build file's own switch variable. The scripts'
+switch keeps its name: the usage pattern above and every guide run
+`USE_{FRAMEWORK}=1 bash .nsight-ai-port/build_correctness.sh`, so the
+build script still reads `USE_{FRAMEWORK}` and passes its value on
+under the guard's name. A pack whose `build-integration.md` has a
+guard-name check gives that build script; otherwise, for Make:
+
+```bash
+#!/usr/bin/env bash
+set -e
+cd "$NSIGHT_AI_PORT_SOURCE_DIR"
+# env -u: the shell's USE_OPENACC never reaches the project's Makefile.
+env -u USE_OPENACC make -j MYPROJ_OPENACC="${USE_OPENACC:-0}"
+```
+
+For CMake, the CMake build script above keeps its test on
+`${USE_OPENACC:-0}` and passes `-DMYPROJ_OPENACC=ON` in place of
+`-DUSE_OPENACC=ON`.
 
 ## Baseline Test
 

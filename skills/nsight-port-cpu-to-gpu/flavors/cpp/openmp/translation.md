@@ -544,7 +544,7 @@ source .nsight-ai-port/env.sh && \
 V="$NSIGHT_AI_PORT_BUILD_DIR/gpu/verify_{function}.txt"
 OMP_TARGET_OFFLOAD=MANDATORY NVCOMPILER_ACC_NOTIFY=1 \
   "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" > "$V" 2>&1; echo "exit $?"
-grep -c 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}' "$V"         # marker: 1
+grep -cx 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}' "$V"        # marker: 1
 grep -c 'launch CUDA kernel file=.*/{function}_openmp.cpp' "$V"  # launches: 1 or more
 grep -E 'VERIFICATION|TEST' "$V"                                 # every label PASSED
 ```
@@ -678,7 +678,7 @@ If the call site sits inside a loop:
    source .nsight-ai-port/env.sh
    N="$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_program.txt"
    OMP_TARGET_OFFLOAD=MANDATORY NVCOMPILER_ACC_NOTIFY=3 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/myproj" > "$N" 2>&1
-   grep -cE 'upload|download' "$N"         # transfers
+   grep -cE '^(upload|download) CUDA data' "$N"   # transfers
    grep -c 'launch CUDA kernel' "$N"       # launches: 1 or more
    ```
    with the project's program and arguments, as `run_correctness.sh`
@@ -721,7 +721,7 @@ source .nsight-ai-port/env.sh && \
   OMP_TARGET_OFFLOAD=MANDATORY NVCOMPILER_ACC_NOTIFY=1 USE_OPENMP=1 \
   bash .nsight-ai-port/run_correctness.sh > "$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_run.txt" 2>&1; echo "exit $?"
 cat run_stdout.txt "$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_run.txt" | \
-  grep -c 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}'               # marker: 1
+  grep -cx 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}'              # marker: 1
 cat run_stdout.txt "$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_run.txt" | \
   grep -c 'launch CUDA kernel file=.*/{function}_openmp.cpp'        # launches: 1 or more
 

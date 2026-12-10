@@ -35,9 +35,9 @@ Read `device_utilities` from `porting_plan.json`. Each entry has
 
 ## Step 2: Wire the GPU build
 
-This phase needs the first `USE_OPENACC=1` build. If
-`.nsight-ai-port/build_notes.txt` has no `GPU_FLAGS` line yet, wire the
-GPU path now: follow [build-integration.md](build-integration.md) from
+This phase needs the first `USE_OPENACC=1` build. If the check in
+[Phase 4a](translation.md#phase-4a-build-system-exploration) prints
+`not wired`, wire the GPU path now: follow [build-integration.md](build-integration.md) from
 "Build Notes to Capture" through "Correctness and performance scripts",
 with `ACC_SRCS` and `TESTS` empty, and commit that change on its own once
 the CPU build and run pass. Step 5 adds this phase's test.

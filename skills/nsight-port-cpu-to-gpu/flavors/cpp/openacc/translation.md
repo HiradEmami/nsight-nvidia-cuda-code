@@ -24,6 +24,7 @@ Names used below:
 |------|---------|
 | `{parent}` | directory of the original source file, relative to `$NSIGHT_AI_PORT_SOURCE_DIR`. For a file at the source root it is `.`: paths drop the `{parent}/` prefix (`openacc/{function}_openacc.cpp`), `-I{parent}` is `-I.`, and that one `openacc/` also holds the port's `openacc/test/compare_field.hpp` |
 | `{function}` | the plan entry's function name |
+| `USE_OPENACC` in an `#ifdef`, a `-D` define or a build-file variable | `config.json:include_guard`, if the guard-name check in build-integration.md gave it another name; `USE_OPENACC=1` in front of a script never changes |
 | `$NSIGHT_AI_PORT_SOURCE_DIR`, `$NSIGHT_AI_PORT_BUILD_DIR` | set by `.nsight-ai-port/env.sh` |
 | `$SKILL_DIR` | the directory holding this skill's `SKILL.md` |
 
@@ -628,7 +629,7 @@ If the call site sits inside a loop:
    GPU program:
    ```bash
    source .nsight-ai-port/env.sh
-   NVCOMPILER_ACC_NOTIFY=2 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/myproj" 2>&1 | grep -cE 'upload|download'
+   NVCOMPILER_ACC_NOTIFY=2 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/myproj" 2>&1 | grep -cE '^(upload|download) CUDA data'
    ```
    with the project's program and arguments, as `run_correctness.sh`
    runs it, in place of `myproj`. `managed` / `unified`: `0`.

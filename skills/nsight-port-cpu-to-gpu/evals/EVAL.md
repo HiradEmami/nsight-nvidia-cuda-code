@@ -23,14 +23,20 @@ step, and resuming from `.nsight-ai-port/` state.
 
 ## Fixture
 
-Cases that need code stage `evals/files/advection/` with `files`; it lands
-at `/workspace/input/advection/` and the prompt names that path. It is a
-single-file Fortran 1D linear advection code (`advection_code.f90`: upwind
-`advection_kernel`, `periodic_index` wrap, `do while` time loop, prints
-`sum(u)` and the error against the exact solution) plus a `Makefile`. It
-builds with `make` (gfortran) and runs 256 steps in milliseconds, so a later
-end-to-end GPU port eval stays fast. Used by setup, plan-from-profile,
-global-integral, and cpu-refactor.
+Cases that need code stage one fixture directory with `files`; it lands
+at `/workspace/input/<directory>/` and the prompt names that path. Each
+is the same 1D linear advection code (upwind `advection_kernel`,
+`periodic_index` wrap, time loop, prints `sum(u)` and the error against
+the exact solution) in one source file plus a `Makefile`, and runs 256
+steps in milliseconds, so a later end-to-end GPU port eval stays fast:
+
+- `evals/files/advection/`: Fortran (`advection_code.f90`, `gfortran`).
+  Used by setup, plan-from-profile, fortran-cuda-ambiguous,
+  global-integral, and cpu-refactor.
+- `evals/files/advection_cpp/`: C++17 (`advection_code.cpp`, `g++`).
+  Used by setup-start-port-cpp.
+- `evals/files/advection_c/`: C99 (`advection_code.c`, `gcc`). Used by
+  verify-test-main-c.
 
 All other cases are advisory (`"files": []`). Cases about later port stages
 (planning from a trace, resuming, failed attempts, build logs) put the

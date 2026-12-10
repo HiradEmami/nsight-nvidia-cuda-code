@@ -7,6 +7,6 @@
   "display_name": "Fortran do concurrent",
   "compiler": "nvfortran",
   "supports_memory_mode": false,
-  "memory_note": "managed or unified only; separate is not available for stdpar",
+  "memory_note": "managed or unified only; separate is not available for stdpar; unified (-gpu=mem:unified) builds but was not verified: on the test platform (WSL 2) its programs stop at start-up",
   "gpu_flag_note": "nvfortran: -stdpar=gpu -gpu=ccNN,mem:managed|unified (never mem:separate). C sources: nvc -gpu=ccNN,mem:managed|unified (nvc has no -stdpar)."
 }

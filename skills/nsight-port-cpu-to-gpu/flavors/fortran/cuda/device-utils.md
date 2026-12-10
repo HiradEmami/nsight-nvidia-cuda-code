@@ -178,10 +178,12 @@ holding the host versions.
 source .nsight-ai-port/env.sh && \
   USE_CUDA=1 bash .nsight-ai-port/build_correctness.sh
 source .nsight-ai-port/env.sh
+VERIFY_TIMEOUT=$(sed -nE 's/.*"verify_timeout": *([0-9]+).*/\1/p' .nsight-ai-port/config.json)
+VERIFY_TIMEOUT=${VERIFY_TIMEOUT:-600}                                              # seconds
 T=test_device_utils        # with several parents: test_device_utils_{parent_id}
 P="$NSIGHT_AI_PORT_BUILD_DIR/gpu/proof_$T"
 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/$T"; echo "exit $?"
-timeout 300 nsys profile --trace=cuda --force-overwrite=true -o "$P" \
+timeout "$VERIFY_TIMEOUT" nsys profile --trace=cuda --force-overwrite=true -o "$P" \
   "$NSIGHT_AI_PORT_BUILD_DIR/gpu/$T" > "$P.log" 2>&1; echo "nsys exit $?"
 nsys stats --report cuda_api_sum --format csv --force-export=true "$P.nsys-rep" > "$P.csv" 2>&1
 awk -F, '$9 ~ /^cu(da)?LaunchKernel/ {n += $3} END {print "launches: " n+0}' "$P.csv"    # one per kernel of the test
@@ -189,7 +191,7 @@ awk -F, '$9 ~ /^cu(da)?LaunchKernel/ {n += $3} END {print "launches: " n+0}' "$P
 
 The test must print `DEVICE UTILS TEST PASSED` and `exit 0`, and the
 launch count must equal the number of kernels the test launches. A
-count of `0` with `nsys exit 0`: see the capture bullet of Phase 4d in
+count of `0` with `nsys exit 0`, or `nsys exit 124`: see the capture bullet of Phase 4d in
 [translation.md](translation.md). The CPU configuration builds no
 device-utils test; build it once anyway
 (`source .nsight-ai-port/env.sh && bash .nsight-ai-port/build_correctness.sh`)
