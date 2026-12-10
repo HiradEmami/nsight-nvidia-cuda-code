@@ -191,11 +191,12 @@ Offer a target when its `to_lang` equals `from_lang`. Offer a
 cross-language target (`to_lang` differs from `from_lang`) only when it
 is C/C++ + CUDA or C/C++ + Kokkos and
 `transitions/{from_lang}-to-{to_lang}.md` exists with frontmatter
-`status: complete`; a cross-language port never goes to a C/C++
-directive target such as C/C++ + OpenACC or C/C++ + OpenMP offload.
+`status: complete`; a cross-language port never goes to any other
+C/C++ target (a directive or standard parallelism target).
 This is the only supported-pair check; later stages assume it passed.
-So a Fortran codebase sees (a), (b), (c) and (d); a C/C++ codebase
-sees (b), (c), (e) and (f).
+So a Fortran codebase sees every choice whose `to_lang` is `fortran`
+in the table below, plus (b) and (c); a C/C++ codebase sees every
+choice whose `to_lang` is `cpp`.
 
 > "What GPU target should I port to? Pick one:"
 >
@@ -211,6 +212,9 @@ sees (b), (c), (e) and (f).
 > directives in sibling `openacc/` directories, C++17.
 > **f) C/C++ + OpenMP offload** — nvc++ `-mp=gpu`; `#pragma omp
 > target` directives in sibling `openmp/` directories, C++17.
+> **g) C++ standard parallelism** — nvc++ `-stdpar=gpu`; ISO C++
+> parallel algorithms (`std::execution::par_unseq`) in sibling
+> `stdpar/` directories, C++20; managed or unified memory only.
 
 | Choice | `to_lang` | `framework` |
 |--------|-----------|-------------|
@@ -220,6 +224,7 @@ sees (b), (c), (e) and (f).
 | (d) | `fortran` | `openmp` |
 | (e) | `cpp` | `openacc` |
 | (f) | `cpp` | `openmp` |
+| (g) | `cpp` | `stdpar` |
 
 `from_lang` comes from Q1b; `to_lang` + `framework` come from the
 choice above. Write all three to `config.json`.
@@ -481,11 +486,21 @@ Default: `USE_{FRAMEWORK}` (e.g. `USE_OPENACC`, `USE_CUDA`).
 
 ### Q8: Memory mode → `memory_mode`
 
-Ask only when the flavor manifest has `"supports_memory_mode": true`
-(fortran-openacc, fortran-openmp, cpp-kokkos, cpp-cuda, cpp-openacc,
-and cpp-openmp today).
-Otherwise set
-`"separate"` and skip the question.
+Read `supports_memory_mode` in the flavor manifest:
+
+- `true` (fortran-openacc, fortran-openmp, cpp-kokkos, cpp-cuda,
+  cpp-openacc, and cpp-openmp today): ask the question below.
+- `false`: the pack runs in `managed` or `unified` memory only, never
+  in `separate`; its manifest's `memory_note` says so. Ask the question
+  below without choice 2 (Explicit), and quote the `memory_note`. When
+  the user asks for `separate` (choice 2, explicit copies, or
+  `memory_mode: separate` in an existing `config.json`), record
+  nothing: tell the user that the target (the manifest's
+  `display_name`) needs managed or unified memory, quoting the
+  `memory_note`, and stop for their decision: `managed` (the default),
+  `unified` (hardware-coherent or HMM platforms only), or a different
+  target that supports `separate` (back to Q2). The guidance on
+  choosing `separate` below does not apply to such a pack.
 
 > "How should GPU memory be managed?"
 >
@@ -498,8 +513,10 @@ Otherwise set
 >    unified_shared_memory` (Fortran), `-gpu=mem:managed` only
 >    (C/C++). Kokkos: `Kokkos::SharedSpace`
 >    Views (Kokkos 4). CUDA: `cudaMallocManaged` (no
->    `cudaMemcpy`). Requires rewriting allocation sites — in a
->    mixed-language build that means the **caller's** allocations
+>    `cudaMemcpy`). Standard parallelism (stdpar):
+>    `-gpu=mem:managed`; every array the GPU touches is a heap
+>    allocation made in code compiled with `-stdpar`. Requires
+>    rewriting allocation sites — in a mixed-language build that means the **caller's** allocations
 >    too (e.g. a Fortran `cudaMallocManaged` + `c_f_pointer`
 >    shim), not just the translated kernels.
 > 2. **Explicit** — Discrete GPU memory. You control
@@ -517,7 +534,7 @@ Otherwise set
 >    `-gpu=mem:unified` + `!$omp requires
 >    unified_shared_memory`. Kokkos: non-owning unmanaged Views
 >    over host pointers. CUDA: pass host pointers directly to
->    kernels.
+>    kernels. Standard parallelism (stdpar): `-gpu=mem:unified`.
 
 The three modes differ in **who provides coherence**: you
 (`separate`), the CUDA runtime through a managed allocator
@@ -560,8 +577,7 @@ Choose `separate` when there is a concrete reason, not by default:
 a later profiling round shows migration overhead, switch the mode and
 re-run the affected phases. The steps are in the pack's
 `flavors/{to_lang}/{framework}/build-integration.md`, section "Changing
-the memory mode", where the pack has one (C/C++ + OpenACC and C/C++ +
-OpenMP offload today).
+the memory mode", where the pack has one.
 Starting from `managed` and specializing after measurement is cheaper
 than hand-writing transfers up front and discovering they were
 unnecessary.
@@ -706,6 +722,19 @@ build host threads only. A call inside a loop follows "Calls inside a
 loop" in `flavors/cpp/openmp/patterns.md`. See
 `flavors/cpp/openmp/build-integration.md`.
 
+**C++ standard parallelism (nvc++, C++20):**
+
+| `memory_mode` | nvc++ flags | Code in GPU files |
+|---------------|-------------|-------------------|
+| `managed` | `-std=c++20 -stdpar=gpu -gpu=ccNN,mem:managed` | Parallel algorithms only; every array a lambda touches is heap data allocated in a `-stdpar` unit (patterns.md); `nvc++` compiles every project source |
+| `unified` | `-std=c++20 -stdpar=gpu -gpu=ccNN,mem:unified` | The same (coherent HW required) |
+| `separate` | none: Q8 never records it, and the pack's build patterns stop on it | — |
+
+A call inside a loop follows "Calls inside a loop" in
+`flavors/cpp/stdpar/patterns.md`, including its check for platforms
+without concurrent managed access. See
+`flavors/cpp/stdpar/build-integration.md`.
+
 ## Creating `.nsight-ai-port/`
 
 Create `{source_dir}/.nsight-ai-port/` with these files:
@@ -732,7 +761,7 @@ in every field from the interview answers above:
 | `problems[]` | Q3/Q4 — one entry per workload (`id`, `description`, scripts, `notes`, `covers`) |
 | `engagement` | Q5 |
 | `include_guard` | Q7 (default `USE_{FRAMEWORK}`) |
-| `memory_mode` | Q8 (if flavor supports it) |
+| `memory_mode` | Q8 |
 | `translation_mode` | Q9 (if flavor supports it; else `"sibling"`) |
 | `build_correctness` | Q6 — `.nsight-ai-port/build_correctness.sh` (copied or authored) |
 | `run_correctness` | Q6 — `.nsight-ai-port/run_correctness.sh` (copied or authored) |

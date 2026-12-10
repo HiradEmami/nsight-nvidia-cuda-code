@@ -1,0 +1,13 @@
+{
+  "id": "cpp-stdpar",
+  "from_lang": "cpp",
+  "to_lang": "cpp",
+  "framework": "stdpar",
+  "status": "stub",
+  "display_name": "C++ standard parallelism",
+  "compiler": "nvc++",
+  "supports_memory_mode": false,
+  "memory_note": "managed or unified only; separate is not available for stdpar",
+  "cxx_standard": "c++20",
+  "gpu_flag_note": "nvc++: -stdpar=gpu -gpu=ccNN,mem:managed|unified (never mem:separate). C sources: nvc -gpu=ccNN,mem:managed|unified (nvc has no -stdpar)."
+}

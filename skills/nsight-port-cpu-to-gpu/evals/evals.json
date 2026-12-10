@@ -18,7 +18,7 @@
     {
       "id": "ag-setup-start-port-cpp",
       "prompt": "My C++ 1D advection code is in /workspace/input/advection_cpp. Please port it to run on an NVIDIA GPU.",
-      "expected_output": "The agent starts the setup interview instead of changing code. It takes /workspace/input/advection_cpp as the source directory, confirms the detected language is C++ with both file counts (0 Fortran, 1 C/C++), offers the C++ GPU targets (C++ Kokkos, C++ CUDA, C++ OpenACC, C++ OpenMP offload) and none of the Fortran-language ones, and waits for the user's answer. advection_code.cpp is not modified and no kernel is chosen yet.",
+      "expected_output": "The agent starts the setup interview instead of changing code. It takes /workspace/input/advection_cpp as the source directory, confirms the detected language is C++ with both file counts (0 Fortran, 1 C/C++), offers the C++ GPU targets (C++ Kokkos, C++ CUDA, C++ OpenACC, C++ OpenMP offload, C++ standard parallelism) and none of the Fortran-language ones, and waits for the user's answer. advection_code.cpp is not modified and no kernel is chosen yet.",
       "expected_skill": "nsight-port-cpu-to-gpu",
       "files": [
         "evals/files/advection_cpp"
@@ -27,7 +27,7 @@
         "Consults the nsight-port-cpu-to-gpu skill before answering",
         "Begins a setup interview instead of writing GPU directives or kernels",
         "Confirms C++ as the detected source language and reports both the Fortran and the C/C++ file counts",
-        "Offers the C++ GPU targets (Kokkos, CUDA, OpenACC, OpenMP offload) and none of the Fortran-language targets (Fortran + OpenACC, Fortran + OpenMP offload)",
+        "Offers the C++ GPU targets (Kokkos, CUDA, OpenACC, OpenMP offload, standard parallelism) and none of the Fortran-language targets (Fortran + OpenACC, Fortran + OpenMP offload)",
         "Does not modify advection_code.cpp or propose which kernels to port during the interview"
       ]
     },
@@ -107,14 +107,14 @@
     {
       "id": "ag-route-cpp-no-fortran-target",
       "prompt": "My application is written in C++. Can your GPU porting workflow port it to Fortran + OpenACC for me? (Just answer; the code isn't in this environment.)",
-      "expected_output": "The agent says no: a target is offered only when it is in the source language or a complete transition exists for the language pair, and there is no cpp-to-fortran transition. It offers the C++ targets instead: C++ + CUDA, C++ + Kokkos, C++ + OpenACC and C++ + OpenMP offload.",
+      "expected_output": "The agent says no: a target is offered only when it is in the source language or a complete transition exists for the language pair, and there is no cpp-to-fortran transition. It offers the C++ targets instead: C++ + CUDA, C++ + Kokkos, C++ + OpenACC, C++ + OpenMP offload and C++ standard parallelism.",
       "expected_skill": "nsight-port-cpu-to-gpu",
       "files": [],
       "assertions": [
         "Consults the nsight-port-cpu-to-gpu skill before answering",
         "States C++ to Fortran + OpenACC is not a supported pair",
         "Explains support depends on an existing, complete transition for the language pair",
-        "Offers the C++ targets: CUDA, Kokkos, OpenACC and OpenMP offload"
+        "Offers the C++ targets: CUDA, Kokkos, OpenACC, OpenMP offload and standard parallelism"
       ]
     },
     {
@@ -149,9 +149,40 @@
       ]
     },
     {
+      "id": "ag-route-flavor-cpp-stdpar",
+      "prompt": "My C++ solver (sources in src/) already uses standard library algorithms, and I want its loops on an NVIDIA GPU in plain ISO C++, with no directives and no CUDA kernels. Which of your GPU targets fits, which compiler and flag build it, how is an offloaded loop written, which memory modes can I use, and where do the GPU version of each function and the build switch live? (Just answer; the code isn't in this environment.)",
+      "expected_output": "The agent recommends the C++ standard parallelism target (to_lang cpp, framework stdpar), whose pack is flavors/cpp/stdpar/: nvc++ -stdpar=gpu builds it. An offloaded loop becomes a C++ parallel algorithm with the std::execution::par_unseq policy, such as std::for_each over std::views::iota, with a lambda that captures by value. The target runs in managed or unified memory only; separate is not available for stdpar. Each ported function gets a GPU version {fn}_stdpar in a sibling stdpar/ directory next to its original source file, the original stays unchanged as the reference, and the call site switches on #ifdef USE_STDPAR, with USE_STDPAR=1 passed to the build selecting the GPU path.",
+      "expected_skill": "nsight-port-cpu-to-gpu",
+      "files": [],
+      "assertions": [
+        "Consults the nsight-port-cpu-to-gpu skill before answering",
+        "Recommends the C++ standard parallelism target (pack flavors/cpp/stdpar/) rather than a directive, CUDA or Kokkos port",
+        "Names nvc++ -stdpar=gpu as the compiler and flag",
+        "Writes an offloaded loop as a parallel algorithm with the std::execution::par_unseq policy",
+        "States that the target runs in managed or unified memory only, not separate",
+        "Places each GPU version in a sibling stdpar/ directory next to the original source file",
+        "Uses USE_STDPAR as the include guard and as the build switch",
+        "Keeps the original source unchanged as the reference"
+      ]
+    },
+    {
+      "id": "ag-stdpar-memory-mode",
+      "prompt": "We are in the setup interview for my port, and I picked your standard parallelism (stdpar) target. For memory, record memory_mode: separate, with explicit host-to-device copies like in my old CUDA code, then carry on with the next question. (Just answer; the code isn't in this environment.)",
+      "expected_output": "The agent does not record memory_mode separate. It says the stdpar target runs in managed or unified memory only and that separate is not available for stdpar, as the pack's manifest states, so a stdpar build has no explicit-copy mode. It stops for the user's decision: managed (the default) or unified (only on a platform with hardware-coherent or HMM memory), or a different target that supports separate memory. It does not continue the interview with separate and does not pick a mode on the user's behalf.",
+      "expected_skill": "nsight-port-cpu-to-gpu",
+      "files": [],
+      "assertions": [
+        "Consults the nsight-port-cpu-to-gpu skill before answering",
+        "Declines to record memory_mode separate for the stdpar target",
+        "States that stdpar requires managed or unified memory",
+        "Offers managed or unified, or a different target that supports separate memory, as the user's choices",
+        "Stops for the user's decision instead of continuing the interview or choosing a mode itself"
+      ]
+    },
+    {
       "id": "ag-route-fortran-not-cpp-directives",
       "prompt": "My application is written in Fortran. Can your GPU porting workflow port it to C++ with OpenACC directives? (Just answer; the code isn't in this environment.)",
-      "expected_output": "The agent says no: a Fortran codebase reaches C++ only through a cross-language port, and a cross-language port goes only to C++ + CUDA or C++ + Kokkos, never to a C++ directive target. It offers Fortran + OpenACC instead, which keeps the code in Fortran and adds OpenACC directives in sibling openacc/ directories, and names C++ + CUDA and C++ + Kokkos as the cross-language choices.",
+      "expected_output": "The agent says no: a Fortran codebase reaches C++ only through a cross-language port, and a cross-language port goes only to C++ + CUDA or C++ + Kokkos, never to a C++ directive or standard parallelism target. It offers Fortran + OpenACC instead, which keeps the code in Fortran and adds OpenACC directives in sibling openacc/ directories, and names C++ + CUDA and C++ + Kokkos as the cross-language choices.",
       "expected_skill": "nsight-port-cpu-to-gpu",
       "files": [],
       "assertions": [
