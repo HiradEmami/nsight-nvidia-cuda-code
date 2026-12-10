@@ -16,7 +16,12 @@ Prefer **`libnvtx3interop`**; keep `-lnvToolsExt` as legacy fallback.
 
 Discover the library directory at setup time. **Always append
 `|| true`** to `-print-file-name` — it may exit non-zero under
-`set -e` when the library is off the default search path.
+`set -e` when the library is off the default search path, and
+`nvfortran` 25.7 rejects the option outright (`Unknown switch`), so the
+SDK search below is what finds the library there (under
+`cuda/<version>/targets/<arch>/lib`, where `libnvtx3interop.so` is a
+symbolic link). The search starts from the HPC SDK's `nvfortran`
+whatever `$FC` is, since the library ships with the SDK.
 
 ```bash
 COMPILER="${FC:-nvfortran}"
@@ -25,16 +30,16 @@ COMPILER="${FC:-nvfortran}"
 NVTX_LIB=$("$COMPILER" -print-file-name=libnvtx3interop.so 2>/dev/null || true)
 if [ -z "$NVTX_LIB" ] || [ ! -f "$NVTX_LIB" ]; then
   # -print-file-name may return empty or a bare filename — search SDK tree
-  SDK_BIN=$(dirname "$(command -v "$COMPILER")")
-  NVTX_LIB=$(find "$SDK_BIN"/.. -name libnvtx3interop.so -type f 2>/dev/null | head -1)
+  SDK_BIN=$(dirname "$(command -v nvfortran || command -v "$COMPILER")")
+  NVTX_LIB=$(find "$SDK_BIN"/../.. -maxdepth 6 -name libnvtx3interop.so \( -type f -o -type l \) 2>/dev/null | head -1)
 fi
 if [ -n "$NVTX_LIB" ] && [ -f "$NVTX_LIB" ]; then
   NVTX_LINK=-lnvtx3interop
 else
   NVTX_LIB=$("$COMPILER" -print-file-name=libnvToolsExt.so 2>/dev/null || true)
   if [ -z "$NVTX_LIB" ] || [ ! -f "$NVTX_LIB" ]; then
-    SDK_BIN=$(dirname "$(command -v "$COMPILER")")
-    NVTX_LIB=$(find "$SDK_BIN"/.. -name libnvToolsExt.so -type f 2>/dev/null | head -1)
+    SDK_BIN=$(dirname "$(command -v nvfortran || command -v "$COMPILER")")
+    NVTX_LIB=$(find "$SDK_BIN"/../.. -maxdepth 6 -name libnvToolsExt.so \( -type f -o -type l \) 2>/dev/null | head -1)
   fi
   NVTX_LINK=-lnvToolsExt
 fi
@@ -50,8 +55,16 @@ NVTX_LIBDIR=$(dirname "$NVTX_LIB")
 ```
 
 Record `$NVTX_LINK` and `$NVTX_LIBDIR` in
-`.nsight-ai-port/build_notes.txt`. **Never** hardcode machine-specific
-absolute SDK paths in a performance build script.
+`.nsight-ai-port/build_notes.txt`, and as static paths in
+`.nsight-ai-port/env.sh`, where a build file reads them:
+
+```bash
+export NSIGHT_AI_PORT_NVTX_LIBDIR="<the value of $NVTX_LIBDIR>"
+export NSIGHT_AI_PORT_NVTX_LINK="<the value of $NVTX_LINK>"
+```
+
+**Never** hardcode machine-specific absolute SDK paths in a
+performance build script.
 
 Run `scripts/profile-check.sh {to_lang}-{framework}` during setup —
 it prints NVTX link hints.

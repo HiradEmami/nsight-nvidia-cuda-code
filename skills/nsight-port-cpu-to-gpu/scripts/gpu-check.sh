@@ -6,7 +6,7 @@
 # Usage: gpu-check.sh [flavor-id]
 #   flavor-id defaults to fortran-openacc (manifest.id)
 #   e.g. fortran-openacc, cpp-cuda, fortran-openmp, cpp-kokkos, cpp-openacc,
-#   cpp-openmp, cpp-stdpar
+#   cpp-openmp, cpp-stdpar, fortran-stdpar
 #   nested path also works: fortran/openacc
 
 set -euo pipefail

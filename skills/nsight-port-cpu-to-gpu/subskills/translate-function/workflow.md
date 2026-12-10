@@ -71,8 +71,9 @@ framework stage by following
 `framework_pack/translation.md` — that guide enumerates phases
 4a–4e (build-system exploration, scaffold, accelerate, verify,
 integrate) and is authoritative for each. **Follow it, including any
-further file it directs you to read** (for Fortran it routes to the
-sibling/inline variant per `config.json:translation_mode`).
+further file it directs you to read** (where a pack offers both
+translation modes, it routes to the variant `config.json:translation_mode`
+names).
 
 Do not re-derive the steps here; read the guide and work through its
 phases in order, committing and updating `progress.json` as it

@@ -215,6 +215,9 @@ choice whose `to_lang` is `cpp`.
 > **g) C++ standard parallelism** — nvc++ `-stdpar=gpu`; ISO C++
 > parallel algorithms (`std::execution::par_unseq`) in sibling
 > `stdpar/` directories, C++20; managed or unified memory only.
+> **h) Fortran `do concurrent`** — nvfortran `-stdpar=gpu`; ISO
+> Fortran `do concurrent` loops in sibling `stdpar/` directories;
+> managed or unified memory only.
 
 | Choice | `to_lang` | `framework` |
 |--------|-----------|-------------|
@@ -225,6 +228,7 @@ choice whose `to_lang` is `cpp`.
 | (e) | `cpp` | `openacc` |
 | (f) | `cpp` | `openmp` |
 | (g) | `cpp` | `stdpar` |
+| (h) | `fortran` | `stdpar` |
 
 `from_lang` comes from Q1b; `to_lang` + `framework` come from the
 choice above. Write all three to `config.json`.
@@ -594,10 +598,9 @@ mode → compiler flags" below.
 ### Q9: Translation placement → `translation_mode`
 
 Ask only when the flavor manifest has
-`"supports_inline_translation": true` (fortran-openacc and
-fortran-openmp today — directive flavors whose `!$acc`/`!$omp`
-lines are inert comments without the GPU flag). Otherwise set
-`"sibling"` and skip the question.
+`"supports_inline_translation": true` (a directive flavor whose
+directive lines are inert comments without the GPU flag). Otherwise
+set `"sibling"` and skip the question.
 
 > "Where should the GPU version of each function live?"
 >
@@ -618,13 +621,14 @@ lines are inert comments without the GPU flag). Otherwise set
 | (a) | `"sibling"` |
 | (b) | `"inline"` |
 
-Default: `"sibling"`. Inline mode is only valid for the two
-Fortran directive flavors; for every C/C++ target always use
-`"sibling"`. The translate-function subskill opens the flavor pack's
-`translation.md` and follows its routing based on `translation_mode`;
-that router then redirects to the mode-specific guide
-(`translation-sibling.md` or `translation-inline.md`). Do not point
-readers at the mode-specific files directly.
+Default: `"sibling"`. Inline mode is only valid for a pack whose
+manifest has `"supports_inline_translation": true`; every other target
+always uses `"sibling"`. The translate-function subskill opens the
+flavor pack's `translation.md`. In a pack that offers both modes it is
+a router: it follows `translation_mode` and redirects to the
+mode-specific guide (`translation-sibling.md` or
+`translation-inline.md`); do not point readers at the mode-specific
+files directly. In a sibling-only pack it is the whole guide.
 
 ### Memory mode → compiler flags
 
@@ -738,6 +742,19 @@ A call inside a loop follows "Calls inside a loop" in
 `flavors/cpp/stdpar/patterns.md`, including its check for platforms
 without concurrent managed access. See
 `flavors/cpp/stdpar/build-integration.md`.
+
+**Fortran do concurrent (nvfortran):**
+
+| `memory_mode` | nvfortran flags | Code in GPU files |
+|---------------|-----------------|-------------------|
+| `managed` | `-cpp -stdpar=gpu -gpu=ccNN,mem:managed` (C sources: `nvc -gpu=ccNN,mem:managed`) | `do concurrent` loops only; every array a loop touches is allocated in a unit the NVHPC compiler built with managed memory in effect (patterns.md); `nvfortran` / `nvc` compile every project source on the GPU path |
+| `unified` | `-cpp -stdpar=gpu -gpu=ccNN,mem:unified` (the same) | The same (coherent HW required) |
+| `separate` | none: Q8 never records it, and the pack's build patterns stop on it | — |
+
+A call inside a loop follows "Calls inside a loop" in
+`flavors/fortran/stdpar/patterns.md`, including its check for platforms
+without concurrent managed access. See
+`flavors/fortran/stdpar/build-integration.md`.
 
 ## Creating `.nsight-ai-port/`
 

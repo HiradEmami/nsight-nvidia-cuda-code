@@ -63,6 +63,18 @@ tangled with code that cannot run on a GPU:
    structural change first. See "Refactoring to Expose
    Parallelism" below.
 
+8. **Target module in the same file as the `program`.** The
+   target is a module procedure, but its module sits in the same
+   file as the `program` unit, so a standalone test cannot link the
+   module's object without a second main program. Leave the module,
+   and the target in it, in their file; that keeps the plan's `file`
+   and the `function:{file}:{function}` NVTX range valid. Then:
+   - Move the `program` unit, and anything only it uses, into a new
+     `{parent}/main.f90` (`{parent}/{source}_main.f90` if `main.f90`
+     exists).
+   - Add the new file to the build next to the original, compiled
+     after it (the `program` `use`s the module).
+
 ## Refactoring Rules
 
 **DO:**
@@ -92,11 +104,15 @@ For each task in `porting_plan.json["refactor_tasks"]`:
 4. **Run build verification** (build script must pass).
 5. **Run test verification** (run script must pass — behavior
    unchanged).
-6. **Git commit:**
+6. **Git commit**, staged by path: name every file this task changed or
+   created (sources, the build file when step 3 added a source to it),
+   never `-A`, which would also commit untracked build output and
+   `run_stdout.txt`:
    ```bash
-   git add -A
+   git add -- src/physics/solver.f90 src/physics/flux.f90 Makefile
    git commit -m "refactor: extract {new_func} from {old_func}"
    ```
+   with this task's files in place of the three shown.
 7. **Update the plan** if new functions were created:
    - **Orchestration + compute extraction** (cases 1–3): add
      the extracted compute function to `functions[]` if it is
@@ -107,6 +123,8 @@ For each task in `porting_plan.json["refactor_tasks"]`:
      instead. Only the caller remains in `functions[]`.
    - **Callability extraction** (case 5): add extracted
      functions to `functions[]` if they are GPU targets.
+   - **Module next to the `program`** (case 8): nothing changes in
+     the plan; the target keeps its `file`.
    - **Decoupling extraction** (case 6, rare): add the flat-array
      GPU entry point to `functions[]`. The derived-type wrapper
      is NOT a translation target — it dispatches at the call
@@ -116,9 +134,8 @@ For each task in `porting_plan.json["refactor_tasks"]`:
 
 **Remedy, not default.** Translated routines normally keep their
 original signature and flatten components into local pointers before
-each region — see "GPU entry points and derived types" in the
-active framework pack's `translation-sibling.md` (or "Derived-type
-arguments (inline)" in `translation-inline.md`). Use this section
+each region — see the active framework pack's translation guide
+(`translation.md` and the file it routes to). Use this section
 only for the case that
 defeats flattening: a component the hot loop needs that has no
 contiguous plain-array image, such as an array of derived types, a
@@ -189,7 +206,7 @@ end subroutine
 association (`dx => grid%dx`) is equivalent.
 
 The `_gpu` name above is a placeholder; the real suffix is
-`_openacc` or `_openmp`.
+`_{framework}`.
 
 ## Strided Block Refactor (Separated Loop Dimensions)
 

@@ -3,10 +3,10 @@ license: CC-BY-4.0 AND Apache-2.0
 name: nsight-port-cpu-to-gpu
 description: >-
   Guide an agent through GPU-accelerating a codebase: setup interview,
-  flavor-specific translation (Fortran OpenACC, Fortran OpenMP, C++
-  CUDA, C++ Kokkos, C++ OpenACC, C++ OpenMP offload, C++ standard
-  parallelism), and NVIDIA Nsight Systems (nsys) profile-guided
-  orchestration. Use when porting HPC applications to
+  flavor-specific translation (Fortran OpenACC, Fortran OpenMP,
+  Fortran do concurrent, C++ CUDA, C++ Kokkos, C++ OpenACC, C++ OpenMP
+  offload, C++ standard parallelism), and NVIDIA Nsight Systems (nsys)
+  profile-guided orchestration. Use when porting HPC applications to
   GPU. Do not use for porting or optimizing 
   individual standalone kernels.
 metadata:
@@ -73,6 +73,7 @@ flavors/{to_lang}/{framework}/
 |--------------------|-----------|-------------|-----------|
 | Fortran + OpenACC | `fortran` | `openacc` | `flavors/fortran/openacc/` |
 | Fortran + OpenMP | `fortran` | `openmp` | `flavors/fortran/openmp/` |
+| Fortran do concurrent | `fortran` | `stdpar` | `flavors/fortran/stdpar/` |
 | C/C++ + CUDA | `cpp` | `cuda` | `flavors/cpp/cuda/` |
 | C/C++ + Kokkos | `cpp` | `kokkos` | `flavors/cpp/kokkos/` |
 | C/C++ + OpenACC | `cpp` | `openacc` | `flavors/cpp/openacc/` |
