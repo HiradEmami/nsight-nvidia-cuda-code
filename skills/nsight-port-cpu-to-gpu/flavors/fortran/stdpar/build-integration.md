@@ -15,8 +15,10 @@ Every flag below was taken from `nvfortran -help -stdpar`, `nvfortran
 SDK 25.7, and `-cpp` / `-J` from the GNU Fortran manual. On another SDK
 version, confirm each with the same commands.
 
-Verified on NVIDIA HPC SDK 25.7 (nvfortran 25.7, CUDA 12.9) under WSL 2
-with `memory_mode` `managed` (stub: hand port only); `unified` not run.
+Verified on NVIDIA HPC SDK 25.7 (`nvfortran` 25.7, CUDA 12.9) under WSL 2
+with `memory_mode` `managed`; `unified` not run (programs built with it
+stop at start-up on WSL 2); `compute-sanitizer` 2025.2.1 on the
+standalone test ended `ERROR SUMMARY: 0 errors`.
 
 ## Principles
 
@@ -568,7 +570,7 @@ it from `config.json`) must equal `config.json:memory_mode`.
 
 | `memory_mode` | `-gpu=` | Code (see [patterns.md](patterns.md)) | Verified (HPC SDK 25.7, WSL 2) |
 |---------------|---------|-----------------------|----------|
-| `managed` | `ccNN,mem:managed` | arrays allocated in units the NVHPC compiler built with managed memory in effect | yes (stub: hand port only) |
+| `managed` | `ccNN,mem:managed` | arrays allocated in units the NVHPC compiler built with managed memory in effect | yes |
 | `unified` | `ccNN,mem:unified` | the same | no: on WSL 2 the binary builds, then stops at start-up |
 | `separate` | never written | not available for stdpar | the build patterns stop with an error |
 

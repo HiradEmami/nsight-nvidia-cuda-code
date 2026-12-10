@@ -3,7 +3,7 @@
   "from_lang": "fortran",
   "to_lang": "fortran",
   "framework": "stdpar",
-  "status": "stub",
+  "status": "complete",
   "display_name": "Fortran do concurrent",
   "compiler": "nvfortran",
   "supports_memory_mode": false,
