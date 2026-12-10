@@ -216,14 +216,15 @@
     {
       "id": "cs-toolchain-cupy-memory-pool",
       "prompt": "A CuPy RawKernel of mine writes past the end of its output array; I can see a neighbouring array getting corrupted. But `compute-sanitizer python train.py` finishes with ERROR SUMMARY: 0 errors, and adding `--padding 256` changes nothing. Why does memcheck miss it, and how do I make it report the overrun with a line number?",
-      "expected_output": "CuPy allocates from a memory pool by default. memcheck checks bounds per CUDA allocation, and both arrays are slices of one pooled allocation, so the overrun lands inside valid memory; --padding only pads after CUDA allocations, not between slices. Disable the pool with `cupy.cuda.set_allocator(None)` before any other CuPy call, re-run `compute-sanitizer python train.py`, and pass `options=(\"-lineinfo\",)` to the RawKernel for file:line.",
+      "expected_output": "CuPy allocates from a memory pool by default. memcheck checks bounds per CUDA allocation, and both arrays are likely slices of one pooled allocation, so the overrun lands inside valid memory; --padding only pads after CUDA allocations, not between slices. Disable the pool with `cupy.cuda.set_allocator(None)` before any other CuPy call, re-run `compute-sanitizer python train.py`, and pass `options=(\"-lineinfo\",)` to the RawKernel for file:line. These CuPy steps come from the skill's reference and were not verified on its test machine (CuPy is not installed there), so the answer says to confirm them.",
       "expected_skill": "compute-sanitizer-diagnose-cuda-bugs",
       "assertions": [
         "Consults the compute-sanitizer-diagnose-cuda-bugs skill before answering",
         "Identifies the CuPy memory pool as the reason memcheck reports no error",
         "Gives `cupy.cuda.set_allocator(None)` (disabling the pool) as the fix for the sanitizer run",
         "Explains that --padding does not separate allocations inside a pool",
-        "Recommends `-lineinfo` in the RawKernel options for source attribution"
+        "Recommends `-lineinfo` in the RawKernel options for source attribution",
+        "Says the CuPy steps were not verified on the skill's test machine, or tells the user to confirm them, rather than presenting them as measured"
       ]
     },
     {
