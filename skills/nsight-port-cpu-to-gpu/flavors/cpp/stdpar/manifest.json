@@ -3,7 +3,7 @@
   "from_lang": "cpp",
   "to_lang": "cpp",
   "framework": "stdpar",
-  "status": "stub",
+  "status": "complete",
   "display_name": "C++ standard parallelism",
   "compiler": "nvc++",
   "supports_memory_mode": false,

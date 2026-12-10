@@ -13,6 +13,10 @@ Every flag below was taken from `nvc++ -help -stdpar`, `nvc++ -help
 -gpu`, `nvc++ -help -Minfo` and `nvc++ -help -std` of NVIDIA HPC SDK
 25.7. On another SDK version, confirm each with the same four commands.
 
+Verified on NVIDIA HPC SDK 25.7 (nvc++ 25.7, CUDA 12.9) under WSL 2
+with `memory_mode` `managed`; `unified` not run; `compute-sanitizer`
+not run because it cannot attach on this machine yet.
+
 ## Principles
 
 1. **Dual path** — the CPU build keeps the project's own compiler,
@@ -505,7 +509,7 @@ it from `config.json`) must equal `config.json:memory_mode`.
 
 | `memory_mode` | `-gpu=` | Code (see [patterns.md](patterns.md)) | Verified (HPC SDK 25.7, WSL 2) |
 |---------------|---------|-----------------------|----------|
-| `managed` | `ccNN,mem:managed` | heap data allocated in units the NVHPC compiler built with managed memory in effect | yes (stub: hand port only) |
+| `managed` | `ccNN,mem:managed` | heap data allocated in units the NVHPC compiler built with managed memory in effect | yes |
 | `unified` | `ccNN,mem:unified` | the same | no: on WSL 2 the binary builds, then stops at start-up |
 | `separate` | never written | not available for stdpar | the build patterns stop with an error |
 
