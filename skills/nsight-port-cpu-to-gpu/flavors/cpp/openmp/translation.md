@@ -130,8 +130,8 @@ with `OMP_SRCS` and `TESTS` empty, and commit that change on its own
 once the CPU build and run pass. `wired`: read
 `.nsight-ai-port/build_notes.txt`.
 
-Then add this function to the build: its `{function}_openmp.cpp` to the
-GPU-only source list and its test to the test list (see
+This function's files are added to the build in Phase 4b, step 5,
+once they exist (see
 [Adding a translated function](build-integration.md#adding-a-translated-function)).
 
 ## Phase 4b: Scaffold Test Harness
@@ -376,7 +376,9 @@ to `progress.json:notes`:
 loop-coverage: {file}:{function}: offloaded <file:line-line>[, ...]; host <file:line-line> (<reason>)[, ...] | host none
 ```
 
-The execution marker says only that the translated body ran; the line
+The `<file:line-line>` ranges are lines of the translated file,
+`{parent}/openmp/{function}_openmp.cpp`, never of the original. The
+execution marker says only that the translated body ran; the line
 carries the detail.
 
 ### No `#ifdef` in translated files
@@ -551,7 +553,9 @@ Then the sanitizer run, read from its output and never from its exit
 code (it exits 0 even when it could not check anything):
 
 ```bash
-compute-sanitizer "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" \
+source .nsight-ai-port/env.sh
+NVCOMPILER_ACC_POOL_ALLOC=0 compute-sanitizer --padding 64 \
+  "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" \
   > "$NSIGHT_AI_PORT_BUILD_DIR/gpu/sanitizer_{function}.txt" 2>&1 || true
 S="$NSIGHT_AI_PORT_BUILD_DIR/gpu/sanitizer_{function}.txt"
 if ! command -v compute-sanitizer >/dev/null 2>&1; then
@@ -589,6 +593,13 @@ The check prints one verdict:
   run: <its first "Error:" line>` to `progress.json:notes` and rely on
   the first run. `SANITIZER NOT RUN (not installed)`: append
   `sanitizer: not run: not installed` instead.
+
+The command turns the compiler runtime's memory pool off and pads every
+allocation, so that an overrun past the end of an array is reported on
+`separate` and `managed` builds; `SANITIZER PASSED` does not cover an access that lands inside
+another valid allocation. See the `compute-sanitizer-diagnose-cuda-bugs`
+skill's `references/toolchains.md`, section "memcheck reports 0 errors,
+data is still corrupted → memory pool".
 
 If numerical differences exceed tolerance:
   - Check index flattening (row-major; a transpose shows up as large,

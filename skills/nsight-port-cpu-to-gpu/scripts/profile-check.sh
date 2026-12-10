@@ -143,12 +143,12 @@ if command -v "$COMPILER" > /dev/null 2>&1; then
     NVTX3=$("$COMPILER" -print-file-name=libnvtx3interop.so 2>/dev/null || true)
     if [ -z "$NVTX3" ] || [ ! -f "$NVTX3" ]; then
         SDK_BIN=$(dirname "$(command -v "$COMPILER")")
-        NVTX3=$(find "$SDK_BIN"/.. -name libnvtx3interop.so -type f 2>/dev/null | head -1)
+        NVTX3=$(find "$SDK_BIN"/../.. -maxdepth 6 -name libnvtx3interop.so \( -type f -o -type l \) 2>/dev/null | head -1)
     fi
     LEGACY=$("$COMPILER" -print-file-name=libnvToolsExt.so 2>/dev/null || true)
     if [ -z "$LEGACY" ] || [ ! -f "$LEGACY" ]; then
         SDK_BIN=$(dirname "$(command -v "$COMPILER")")
-        LEGACY=$(find "$SDK_BIN"/.. -name libnvToolsExt.so -type f 2>/dev/null | head -1)
+        LEGACY=$(find "$SDK_BIN"/../.. -maxdepth 6 -name libnvToolsExt.so \( -type f -o -type l \) 2>/dev/null | head -1)
     fi
     if [ -n "$NVTX3" ] && [ -f "$NVTX3" ]; then
         echo "  [OK]   libnvtx3interop: $NVTX3"

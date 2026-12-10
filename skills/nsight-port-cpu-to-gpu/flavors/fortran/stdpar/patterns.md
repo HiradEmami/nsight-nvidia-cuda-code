@@ -319,15 +319,21 @@ compilers and the same `-gpu=cc..,mem:<mode>` flags: Fortran with
 `nvfortran -stdpar=gpu`, C with `nvc` (see
 [build-integration.md](build-integration.md)).
 
-**Find every array before Phase 4c.** For each array the translated
-procedure's loops touch, follow it back through every call site of the
-original (and through the test) to the statement that declares or
+**Find every array before Phase 4c.** For each array whose storage
+reaches the translated procedure's loops from outside them (a dummy
+argument, a module variable), follow it back through every call site of
+the original (and through the test) to the statement that declares or
 allocates its storage, and append one line per procedure to
 `progress.json:notes`:
 
 ```text
 allocations: {file}:{function}: <dummy or module variable>=<heap|fixed|global|external> <file:line>[, ...]
 ```
+
+A scratch array that the translated procedure declares itself and
+lists in `local(...)` or `local_init(...)` is not recorded: each
+iteration gets its own copy on the GPU, and Phase 4d's transfer count
+stays `0` (see [Per-iteration scratch](#per-iteration-scratch)).
 
 `heap` is an `allocate` or an automatic array in a project source.
 `fixed` is a local array with constant bounds, `global` a module array
@@ -350,19 +356,22 @@ First check the platform:
 nvaccelinfo | grep 'Concurrent Managed Memory'
 ```
 
-`No` (the WSL 2 test machine reports it) means the host and the GPU
-cannot use managed memory at the same time, and every `do concurrent`
-execution pays a fixed cost of milliseconds whatever the host touches.
-Measured there for a 1-D advection program (one timestep loop that
-calls the kernel on 32768 cells, then copies `u = u_new`, for 32768
-steps): see the wall times in
-[build-integration.md](build-integration.md#memory-modes). There, skip
-the steps below, write the deferral line (see Rules) with the reason
+`No` means the host and the GPU cannot use managed memory at the same
+time: expect every `do concurrent` execution to carry a fixed cost,
+whatever the host touches; the round's Phase 5 timing gives its size on
+the user's machine. For scale only: on NVIDIA HPC SDK 25.7 under WSL 2
+with an RTX 5070 Laptop GPU, which reports `No`, a 1-D advection
+program (one timestep loop that calls the kernel on 32768 cells, then
+copies `u = u_new`, for 32768 steps) took 128 and 134 s against 1.2 to
+1.7 s on the CPU, about 4 ms per execution; see
+[build-integration.md](build-integration.md#memory-modes). On `No`,
+skip the steps below, write the deferral line (see Rules) with the reason
 `managed memory without concurrent access`, and tell the user at the
 continue gate, with the round's Phase 5 timing, that:
 
-- every execution of a `do concurrent` loop costs milliseconds on this
-  platform, whatever its size;
+- every execution of a `do concurrent` loop carries a fixed cost on
+  this platform, whatever its size, and the Phase 5 timing shows how
+  much;
 - this pack has no `separate` mode to fall back on;
 - the choices are to accept the cost, to run in `unified` on a platform
   that supports it
@@ -417,8 +426,10 @@ Rules:
   `residency-deferred: {file}:{function}: <host statement, file:line, or "all calls">: <reason>`.
   `{file}:{function}` names the translated procedure's original
   (`src/physics/solver.f90:compute_kernel`), never the caller that
-  holds the loop; the host statement's `file:line` names the caller's
-  file (`u = u_new, src/main.f90:42`).
+  holds the loop. After the platform check the third field is `all
+  calls`; after step 3 it names the host statement that stays, with the
+  caller's `file:line` (`u = u_new, src/main.f90:42`), one line per
+  statement.
   That line is the next round's planning input: a Phase 2 refactor of
   the caller, or a change of memory mode or target.
 

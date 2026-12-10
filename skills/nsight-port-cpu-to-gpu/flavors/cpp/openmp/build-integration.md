@@ -16,8 +16,8 @@ same three commands.
 
 Verified on NVIDIA HPC SDK 25.7 (nvc++ 25.7, CUDA 12.9) under WSL 2
 with `memory_mode` `separate` and `managed`; `unified` not verified;
-`compute-sanitizer` not run because it cannot attach on this machine
-yet.
+`compute-sanitizer` 2025.2.1 on the standalone test ended `ERROR
+SUMMARY: 0 errors` in `separate` and in `managed`.
 
 ## Principles
 
@@ -424,6 +424,7 @@ After the first build of each configuration, confirm it rather than
 trusting exit code 0:
 
 ```bash
+source .nsight-ai-port/env.sh
 # Which compiler ran, and did the guard reach it? (GPU path)
 # Make:
 make -n USE_OPENMP=1 2>&1 | grep -E 'nvc\+\+|g\+\+' | head

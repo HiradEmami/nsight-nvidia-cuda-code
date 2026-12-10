@@ -523,10 +523,10 @@ Read `supports_memory_mode` in the flavor manifest:
 >    too (e.g. a Fortran `cudaMallocManaged` + `c_f_pointer`
 >    shim), not just the translated kernels. Standard parallelism
 >    (stdpar) rewrites no allocation site: `-gpu=mem:managed`, and
->    every array the GPU touches must be heap data allocated in code
->    the NVHPC compiler built with managed memory in effect (stack
->    data, global data and heap data from another compiler are not
->    managed).
+>    every array the GPU touches must be allocated by code the NVHPC
+>    compiler built with managed memory in effect; the pack's
+>    `patterns.md` lists which storage that covers in its language
+>    (data allocated by another compiler never is).
 > 2. **Explicit** — Discrete GPU memory. You control
 >    data movement explicitly, hoisted to the widest stable
 >    scope (never per-kernel on hot paths). OpenACC: `!$acc

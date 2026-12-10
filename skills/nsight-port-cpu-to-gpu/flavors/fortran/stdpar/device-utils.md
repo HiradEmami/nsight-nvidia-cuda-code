@@ -104,8 +104,11 @@ Rules:
 ## Step 4: Write the test
 
 Create `{parent}/stdpar/test/test_device_utils/test_device_utils.F90`
-(one per `{parent}/stdpar/` that has utilities). It compares each
-device version with the original over a range of inputs. Built with
+(one per `{parent}/stdpar/` that has utilities). With several parents,
+each test takes the name `test_device_utils_{parent_id}` everywhere the
+example below and Steps 5 and 6 write `test_device_utils`: its
+directory, its source file, its `program` name and its binary. It
+compares each device version with the original over a range of inputs. Built with
 `USE_STDPAR=1`, the device versions run inside a `do concurrent` on the
 GPU; built for the CPU, the same calls run in a plain loop:
 
@@ -155,12 +158,12 @@ For floating-point utilities, compare with the kernel tolerances
 Add `{parent}/stdpar/device_utils.f90` to `SRCS` (both paths compile
 it) and the test as a standalone test
 ([Adding a translated function](build-integration.md#adding-a-translated-function)),
-with `test_device_utils` as its name and no harness: Make leaves
+with `test_device_utils` (or `test_device_utils_{parent_id}`) as its
+name and no harness: Make leaves
 `$(HARNESS_OBJ)` out of its link rule, CMake links it without
 `compare_field`. Make: add the dependency lines, the test object on the
 device-utils object and on the object of the module holding the host
-versions. With several parents, name each test
-`test_device_utils_{parent_id}`.
+versions.
 
 ## Step 6: Verify
 
@@ -168,9 +171,10 @@ versions. With several parents, name each test
 source .nsight-ai-port/env.sh && \
   USE_STDPAR=1 bash .nsight-ai-port/build_correctness.sh
 source .nsight-ai-port/env.sh
-N="$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_device_utils.txt"
-NVCOMPILER_ACC_NOTIFY=1 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_device_utils" 2> "$N"; echo "exit $?"
-grep -cE '^launch CUDA kernel +file=[^ ]*/test_device_utils\.F90 function=test_device_utils line=' "$N"   # launches: 1 or more
+T=test_device_utils        # with several parents: test_device_utils_{parent_id}
+N="$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_$T.txt"
+NVCOMPILER_ACC_NOTIFY=1 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/$T" 2> "$N"; echo "exit $?"
+grep -cE "^launch CUDA kernel +file=[^ ]*/$T\.F90 function=$T line=" "$N"   # launches: 1 or more
 ```
 
 The test must print `DEVICE UTILS TEST PASSED` and `exit 0`, and the
@@ -180,8 +184,8 @@ was compiled without `-stdpar=gpu` or without `-DUSE_STDPAR` (see the
 launch-count bullet of Phase 4d in [translation.md](translation.md)).
 Build the CPU configuration too
 (`source .nsight-ai-port/env.sh && bash .nsight-ai-port/build_correctness.sh`)
-and run `"$NSIGHT_AI_PORT_BUILD_DIR/cpu/test_device_utils"`: it must
-pass as well.
+and run `"$NSIGHT_AI_PORT_BUILD_DIR/cpu/test_device_utils"` (or
+`test_device_utils_{parent_id}`): it must pass as well.
 
 ## Step 7: Commit and update progress
 

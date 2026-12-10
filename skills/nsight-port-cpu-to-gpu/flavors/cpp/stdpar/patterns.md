@@ -304,20 +304,21 @@ First check the platform:
 nvaccelinfo | grep 'Concurrent Managed Memory'
 ```
 
-`No` (the WSL 2 test machine reports it) means the host and the GPU
-cannot use managed memory at the same time, and every parallel
-algorithm call pays a fixed cost of milliseconds whatever the host
-touches. On the test machine a 1-D advection program (one timestep
-loop that calls the kernel on 32768 cells, then copies `u = u_new`)
-took 114 to 122 s for 32768 steps against 3.3 s on the CPU, about
-3.5 ms per call; with the copy moved to the GPU (step 2 below) it took
-277 s, since that adds a second call per step. There, skip the steps
-below, write the deferral line (see Rules) with the reason `managed
+`No` means the host and the GPU cannot use managed memory at the same
+time: expect every parallel algorithm call to carry a fixed cost,
+whatever the host touches; the round's Phase 5 timing gives its size on
+the user's machine. For scale only: on NVIDIA HPC SDK 25.7 under WSL 2
+with an RTX 5070 Laptop GPU, which reports `No`, a 1-D advection
+program (one timestep loop that calls the kernel on 32768 cells, then
+copies `u = u_new`) took 114 to 122 s for 32768 steps against 3.3 s on
+the CPU, about 3.5 ms per call; with the copy moved to the GPU (step 2
+below) it took 277 s, since that adds a second call per step. On `No`,
+skip the steps below, write the deferral line (see Rules) with the reason `managed
 memory without concurrent access`, and tell the user at the continue
 gate, with the round's Phase 5 timing, that:
 
-- every call of a parallel algorithm costs milliseconds on this
-  platform, whatever its size;
+- every call of a parallel algorithm carries a fixed cost on this
+  platform, whatever its size, and the Phase 5 timing shows how much;
 - this pack has no `separate` mode to fall back on;
 - the choices are to accept the cost, to run in `unified` on a platform
   that supports it
@@ -379,8 +380,10 @@ Rules:
   `residency-deferred: {file}:{function}: <host statement, file:line, or "all calls">: <reason>`.
   `{file}:{function}` names the translated function's original
   (`src/physics/solver.cpp:compute_kernel`), never the caller that
-  holds the loop; the host statement's `file:line` names the caller's
-  file (`u = u_new, src/main.cpp:42`).
+  holds the loop. After the platform check the third field is `all
+  calls`; after step 3 it names the host statement that stays, with the
+  caller's `file:line` (`u = u_new, src/main.cpp:42`), one line per
+  statement.
   That line is the next round's planning input: a Phase 2 refactor of
   the caller, or a change of memory mode or target.
 

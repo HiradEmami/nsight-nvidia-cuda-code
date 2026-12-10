@@ -110,6 +110,42 @@ contains
 end module nvtx_markers_mod
 ```
 
+### Where the wrapper goes
+
+Save the module as `nvtx_markers.f90` at the source root
+(`$NSIGHT_AI_PORT_SOURCE_DIR`), one file for the whole project. At
+Round 0 the project still has its original build, so add the file and
+the library to that build, in its own syntax:
+
+- compile `nvtx_markers.f90` before every source that `use`s
+  `nvtx_markers_mod` (first in the list of sources, or an object
+  dependency on it);
+- put the library on the link line, from the two env.sh values above.
+
+Make, for a Makefile that builds the program in one rule (the variables
+come from `.nsight-ai-port/env.sh`, which every build command sources):
+
+```makefile
+$(EXEC): nvtx_markers.f90 main.f90
+	$(FTN) $(FFLAGS) nvtx_markers.f90 main.f90 -o $@ \
+	  -L$(NSIGHT_AI_PORT_NVTX_LIBDIR) $(NSIGHT_AI_PORT_NVTX_LINK) \
+	  -Wl,-rpath,$(NSIGHT_AI_PORT_NVTX_LIBDIR)
+```
+
+CMake, for the target that holds the instrumented sources (here
+`myapp`); configure after sourcing `.nsight-ai-port/env.sh`:
+
+```cmake
+target_sources(myapp PRIVATE ${CMAKE_SOURCE_DIR}/nvtx_markers.f90)
+target_link_options(myapp PRIVATE -L$ENV{NSIGHT_AI_PORT_NVTX_LIBDIR}
+                    -Wl,-rpath,$ENV{NSIGHT_AI_PORT_NVTX_LIBDIR})
+target_link_libraries(myapp PRIVATE $ENV{NSIGHT_AI_PORT_NVTX_LINK})
+```
+
+When a flavor pack's build pattern later replaces this build, it lists
+the same `nvtx_markers.f90` among the project's sources and links the
+library its own way; it never creates a second wrapper.
+
 ## Mandatory Naming Grammar
 
 Use **only** these prefixes. Names are stable before any porting plan

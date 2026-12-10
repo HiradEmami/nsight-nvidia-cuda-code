@@ -358,8 +358,10 @@ Rules:
   `residency-deferred: {file}:{function}: <host statement, file:line, or "all calls">: <reason>`.
   `{file}:{function}` names the translated function's original
   (`src/physics/solver.cpp:compute_kernel`), never the caller that
-  holds the loop; the host statement's `file:line` names the caller's
-  file (`u = u_new, src/main.cpp:42`).
+  holds the loop. After the platform check the third field is `all
+  calls`; after step 4 it names the host statement that stays, with the
+  caller's `file:line` (`u = u_new, src/main.cpp:42`), one line per
+  statement.
   That line is the next round's planning input: a Phase 2 refactor of
   the caller, or a change of memory mode.
 

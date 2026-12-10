@@ -132,7 +132,7 @@ NVTX_LIB=$("$CXX_COMP" -print-file-name=libnvtx3interop.so 2>/dev/null || true)
 if [ ! -f "$NVTX_LIB" ]; then
   NVCC_PATH=$(command -v nvcc || true)
   SDK_ROOT="${NVCC_PATH%/bin/nvcc}"
-  NVTX_LIB=$(find "$SDK_ROOT" -name libnvtx3interop.so -type f 2>/dev/null | head -1)
+  NVTX_LIB=$(find "$SDK_ROOT"/.. -maxdepth 6 -name libnvtx3interop.so \( -type f -o -type l \) 2>/dev/null | head -1)
 fi
 if [ ! -f "$NVTX_LIB" ]; then
   echo "libnvtx3interop.so not found; try -lnvToolsExt" >&2

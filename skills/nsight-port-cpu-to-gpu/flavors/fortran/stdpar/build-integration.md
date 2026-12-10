@@ -135,19 +135,25 @@ source with the project's own build (a `-l` or `.a` on the link line, a
 `find_package` or `target_link_libraries` target). For each one built
 by a Fortran compiler other than `nvfortran` (`gfortran`, `ifx`):
 
-- Its objects link into the GPU build: `nvfortran` links `gfortran`
-  objects when `-lgfortran` is on the link line (measured; and
-  `-Mnomain` when the `program` itself was compiled by `gfortran`).
-- Its `.mod` files do not: a `use` of one of its modules stops the GPU
-  build with `NVFORTRAN-F-0004-Corrupt or Old Module file`.
+- A `gfortran` library's objects link into the GPU build when the
+  GFortran runtime is on the link line; without it the link stops with
+  `undefined reference to '_gfortran_st_write'` (measured). Write it on
+  the GPU path only. Make: append `-lgfortran` to `LDLIBS` inside
+  `ifeq ($(USE_STDPAR),1)`. CMake: add
+  `target_link_libraries(<executable> PRIVATE gfortran)` inside
+  `if(USE_STDPAR)` for every executable that links the library.
+- Its `.mod` files cannot be read by `nvfortran`: a `use` of one of its
+  modules stops the GPU build with `NVFORTRAN-F-0004-Corrupt or Old Module file`.
 - An array it allocates is not managed: a `do concurrent` that touches
   it copies it to the GPU and back on every execution.
 
 Record each as `FOREIGN_FORTRAN_LIBS: <library>: <compiler>: <module
 used | objects only>: <arrays the translation targets touch, or none>`
-and tell the user before wiring. A library whose modules the project
-`use`s needs a build by `nvfortran` for the GPU path; the user decides
-whether to provide one or to choose another target.
+and tell the user before wiring. A library built by `gfortran` and used
+as objects only is wired as above. Stop and ask the user, before
+wiring, for a library whose modules the project `use`s (it needs a
+build by `nvfortran` for the GPU path: the user provides one or chooses
+another target) and for one built by any other compiler (not measured).
 
 ## Make Patterns
 
@@ -349,9 +355,13 @@ For each new `{function}` (Phase 4b), and each new device-utils test
    device-utils test links no harness: leave `$(HARNESS_OBJ)` out of its
    rule.
 3. Add the dependency lines: the test object on the original's object
-   and (a procedure's test) on `$(HARNESS_OBJ)`; on the GPU path (inside `ifeq
-   ($(USE_STDPAR),1)`), the test object on the translated object, and
-   the translated object on every device-utils object it `use`s.
+   and (a procedure's test) on `$(HARNESS_OBJ)`; on the GPU path (inside
+   `ifeq ($(USE_STDPAR),1)`), the test object on the translated object,
+   and the translated object on the object of every project module it
+   `use`s: the device-utils modules, the NVTX wrapper module
+   (`nvtx_markers.f90`), and the modules holding the kinds, types and
+   constants the original's interface uses. The `use` grep under
+   [Make Patterns](#make-patterns) lists them.
 4. Phase 4e: the object of the file holding the call site depends on
    the translated object, inside `ifeq ($(USE_STDPAR),1)`.
 5. Confirm the original's source is in `SRCS`: the test links it as the
@@ -573,16 +583,15 @@ it from `config.json`) must equal `config.json:memory_mode`.
   -gpu=unified, but this platform does not support Unified Memory.`
   Record that in `build_notes.txt` and switch to `managed` with the
   user's approval, by [Changing the memory mode](#changing-the-memory-mode).
-- `managed` is fast only where `nvaccelinfo` reports `Concurrent
-  Managed Memory: Yes`. With `No`, as on the WSL 2 test machine, every
-  `do concurrent` execution costs milliseconds. Measured there, for the
-  1-D advection program of patterns.md (32768 cells, 32768 steps, two
-  runs each): the CPU build (`gfortran -O2`) 1.2 to 1.7 s; `managed`
-  with only the call swapped (the copy `u = u_new` left on the host)
-  128 and 134 s; `managed` with that copy also written as a `do
-  concurrent` 256 and 575 s, slower, since each step then runs two
-  loops on the GPU. These are one machine's numbers, not a property of
-  the pack; see
+- Where `nvaccelinfo` reports `Concurrent Managed Memory: No`, expect
+  a fixed cost per `do concurrent` execution in `managed` mode. Measured
+  on NVIDIA HPC SDK 25.7 under WSL 2 with an RTX 5070 Laptop GPU (which
+  reports `No`), for the 1-D advection program of patterns.md (32768
+  cells, 32768 steps, two runs each): the CPU build (`gfortran -O2`)
+  1.2 to 1.7 s; `managed` with only the call swapped (the copy
+  `u = u_new` left on the host) 128 and 134 s; `managed` with that copy
+  also written as a `do concurrent` 256 and 575 s, since each step then
+  runs two loops on the GPU. Other platforms differ; see
   [Calls inside a loop](patterns.md#calls-inside-a-loop--host-statements-between-calls)
   for what to do, record and tell the user.
 
@@ -637,14 +646,19 @@ without it.
 
 ## NVTX / Profiling (Nsys Orchestrator)
 
-- NVTX ranges come from the project's wrapper module, set up in Round 0
-  by `flavors/fortran/nvtx.md`, which records the library directory and
-  link flag as `NSIGHT_AI_PORT_NVTX_LIBDIR` and
-  `NSIGHT_AI_PORT_NVTX_LINK` in `.nsight-ai-port/env.sh`. The Make and
-  CMake patterns above link it on both paths when they are set; copy
-  those lines into `build_notes.txt` (`NVTX:`). The wrapper module is a
-  project source like any other: it goes into `SRCS`, and every file
-  that `use`s it gets a dependency line.
+- NVTX ranges come from the project's wrapper, `nvtx_markers.f90` at
+  the source root (module `nvtx_markers_mod`), which Round 0 added to
+  the original build by `flavors/fortran/nvtx.md`; that recipe also
+  records the library directory and link flag as
+  `NSIGHT_AI_PORT_NVTX_LIBDIR` and `NSIGHT_AI_PORT_NVTX_LINK` in
+  `.nsight-ai-port/env.sh`. When the Make or CMake pattern above
+  replaces that build, keep the same file: list `nvtx_markers.f90` in
+  `SRCS` (CMake: in the library target's sources), give every file that
+  `use`s it a dependency line on its object (Make), and drop the link
+  lines Round 0 added, since the pattern's `LDLIBS` (CMake: the
+  `NSIGHT_AI_PORT_NVTX_LIBDIR` block) links it on both paths. Never
+  create a second wrapper. Copy the two env.sh values into
+  `build_notes.txt` (`NVTX:`).
 - A translated procedure carries its original's `function:` range; see
   Phase 4c in [translation.md](translation.md).
 

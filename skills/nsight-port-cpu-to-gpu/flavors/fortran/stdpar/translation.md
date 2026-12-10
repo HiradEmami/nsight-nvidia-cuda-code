@@ -127,9 +127,8 @@ with `STDPAR_SRCS` and `TESTS` empty, and commit that change on its own
 once the CPU build and run pass. `wired`: read
 `.nsight-ai-port/build_notes.txt`.
 
-Then add this procedure to the build: its `{function}_stdpar.f90` to
-the GPU-only source list, its test to the test list, and their module
-dependencies (see
+This procedure's files are added to the build in Phase 4b, step 6,
+once they exist (see
 [Adding a translated function](build-integration.md#adding-a-translated-function)).
 
 ## Phase 4b: Scaffold Test Harness
@@ -177,9 +176,12 @@ nothing.
    variables it reads or writes.
 
 2. **Record where each array lives**: the `allocations:` line of
-   [The managed-mode rule](patterns.md#the-managed-mode-rule). A
-   `fixed`, `global` or `external` entry stops here and goes back to
-   planning.
+   [The managed-mode rule](patterns.md#the-managed-mode-rule), for the
+   arrays that reach the loops from outside the procedure (dummy
+   arguments, module variables). A scratch array the translated
+   procedure declares and lists in `local(...)` or `local_init(...)` is
+   not recorded. A `fixed`, `global` or `external` entry stops here and
+   goes back to planning.
 
 3. **Create the test directory:**
    ```bash
@@ -392,7 +394,9 @@ to `progress.json:notes`:
 loop-coverage: {file}:{function}: offloaded <file:line-line>[, ...]; host <file:line-line> (<reason>)[, ...] | host none
 ```
 
-The execution marker says only that the translated body ran; the line
+The `<file:line-line>` ranges are lines of the translated file,
+`{parent}/stdpar/{function}_stdpar.f90`, never of the original. The
+execution marker says only that the translated body ran; the line
 carries the detail.
 
 ### No `#ifdef` in translated files
@@ -597,7 +601,8 @@ code:
 ```bash
 source .nsight-ai-port/env.sh
 S="$NSIGHT_AI_PORT_BUILD_DIR/gpu/sanitizer_{function}.txt"
-compute-sanitizer "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" > "$S" 2>&1 || true
+NVCOMPILER_ACC_POOL_ALLOC=0 compute-sanitizer --padding 64 \
+  "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" > "$S" 2>&1 || true
 if ! command -v compute-sanitizer >/dev/null 2>&1; then
   echo "SANITIZER NOT RUN (not installed)"
 elif grep -qE '^========= Error: (Failed to initialize|Device not supported)' "$S"; then
@@ -621,11 +626,12 @@ The sanitizer check prints one verdict:
   the first run. `SANITIZER NOT RUN (not installed)`: append
   `sanitizer: not run: not installed` instead.
 
-Managed allocations come from a pool, so an index a little past the end
-of a managed array can land inside the pool and pass the sanitizer; the
-comparison is still the gate. For how the tool handles HPC-compiler
-builds, see the `compute-sanitizer-diagnose-cuda-bugs` skill's
-`references/toolchains.md`.
+The command turns the compiler runtime's memory pool off and pads every
+allocation, so that an overrun past the end of an array is reported on
+a `managed` build; `SANITIZER PASSED` does not cover an access that lands inside
+another valid allocation. See the `compute-sanitizer-diagnose-cuda-bugs`
+skill's `references/toolchains.md`, section "memcheck reports 0 errors,
+data is still corrupted → memory pool".
 
 If numerical differences exceed tolerance:
   - Check the index ranges of each `do concurrent` against the

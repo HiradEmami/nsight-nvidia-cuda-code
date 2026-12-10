@@ -58,6 +58,10 @@ both paths). Mixing gfortran on CPU and nvfortran on GPU breaks
 If the CPU path currently uses a different compiler, migrate CPU
 flags to the GPU vendor **before** adding `#ifdef` dispatch at call
 sites. Record the chosen compiler in `.nsight-ai-port/build_notes.txt`.
+The exception is a flavor pack whose `build-integration.md` keeps the
+project's own compiler on the CPU path and says how it avoids these
+breakages (a module and object tree per configuration, preprocessing on
+every compile line); follow that pack's build pattern instead.
 
 Once `#ifdef` appears in a `.f90` source, **every** Fortran compile line
 that touches that file needs preprocessing enabled — `-Mpreprocess` for

@@ -15,7 +15,7 @@ Every flag below was taken from `nvc++ -help -stdpar`, `nvc++ -help
 
 Verified on NVIDIA HPC SDK 25.7 (nvc++ 25.7, CUDA 12.9) under WSL 2
 with `memory_mode` `managed`; `unified` not run; `compute-sanitizer`
-not run because it cannot attach on this machine yet.
+2025.2.1 on the standalone test ended `ERROR SUMMARY: 0 errors`.
 
 ## Principles
 
@@ -485,6 +485,8 @@ cmake --build "$NSIGHT_AI_PORT_BUILD_DIR/gpu" --clean-first -v > "$C" 2>&1
 Then, for both:
 
 ```bash
+source .nsight-ai-port/env.sh
+C="$NSIGHT_AI_PORT_BUILD_DIR/gpu/build_commands.txt"
 # Which compilers run on the GPU path? Expect nvc++ (and nvc with C sources) only.
 awk '{for (i = 1; i <= NF; i++) if (i == 1 || $(i-1) == "&&") {c = $i; sub(/.*\//, "", c); if (c ~ /^(nvc\+\+|nvc|g\+\+|gcc|c\+\+|cc|clang\+\+|clang)$/) print c}}' "$C" | sort | uniq -c
 # Did the guard reach the compiles, and -stdpar=gpu every nvc++ command?
