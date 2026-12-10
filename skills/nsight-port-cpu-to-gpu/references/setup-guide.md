@@ -580,7 +580,7 @@ Read `supports_memory_mode` in the flavor manifest:
   `memory_mode: separate` in an existing `config.json`), record
   nothing: tell the user that the target (the manifest's
   `display_name`) needs managed or unified memory, quoting the
-  `memory_note`, and stop for their decision: `managed` (the default),
+  `memory_note`, and stop for their decision: `managed`,
   `unified` (hardware-coherent or HMM platforms only), or a different
   target that supports `separate` (back to Q2). The guidance on
   choosing `separate` below does not apply to such a pack.
@@ -648,7 +648,9 @@ Map the choice to `memory_mode`:
 - 2 → `"separate"`
 - 3 → `"unified"`
 
-Default: `"managed"`.
+Default: `"managed"`. When the platform check below prints `No`, the
+default is the choice that check recommends instead; where it
+recommends no mode there is no default, and the user chooses.
 
 **Check the platform first** when the manifest's `compiler` is an NVIDIA
 HPC compiler (`nvc`, `nvc++` or `nvfortran`), before recommending:

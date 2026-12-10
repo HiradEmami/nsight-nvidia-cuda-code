@@ -218,11 +218,13 @@ What the table shows, each for the programs and modes in it:
   managed row but the fixed-size arrays) it reported nothing while the pool was
   on.
 - **`NVCOMPILER_ACC_POOL_ALLOC=0` alone** added a report over the unset run only
-  for one allocatable array on managed memory (OpenACC Fortran, `do concurrent`). The
-  OpenMP offload builds gave the same counts with and without it.
-- **CUDA Fortran allocatables on a managed build** behaved as the OpenACC
-  managed allocatables did: reported only with both halves. The report named
-  the kernel and line (`at km_k_+0xf0 in cuf_sep.cuf:8`). A CUDA Fortran port's
+  for one allocatable array on managed memory (OpenACC Fortran, `do concurrent`;
+  the one-array CUDA Fortran program under "Allocation rounding" below did the
+  same). The OpenMP offload builds gave the same counts with and without it.
+- **The two CUDA Fortran allocatable arrays on a managed build** behaved as the
+  two OpenACC allocatable arrays on a managed build did: reported only with
+  both halves. The report named the kernel and line
+  (`at km_k_+0xf0 in cuf_man.cuf:8`). A CUDA Fortran port's
   test with a planted overrun gave 41 errors on `separate` and 65 on `managed`
   under the command line, and 0 on the correct port.
 - **Allocation rounding (CUDA Fortran).** A device array of 1000 `real(8)`
