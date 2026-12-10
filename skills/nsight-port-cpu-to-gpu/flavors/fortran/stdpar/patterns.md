@@ -73,7 +73,7 @@ compared with the host result):
 | a nest of independent loops over a box | one `do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)`; the compiler collapses it (`auto-collapsed` and `collapse(3)` in the report) |
 | a loop that skips some elements with an `if` around the whole body | the mask form `do concurrent (i = 1:n, a(i) > 0.0_dp)` |
 | a scalar temporary assigned, then used, in each iteration | `local(t)` |
-| a scalar temporary that starts each iteration from its value before the loop | `local_init(t)` |
+| a scalar temporary that starts each iteration from its value before the loop | `local_init(t)` (scalars only; a scratch array goes in `local(...)`, see [Per-iteration scratch](#per-iteration-scratch)) |
 | an accumulation into one scalar (`+`, `*`, `max`, `min`, `iand`, `ior`, `ieor`, `.and.`, `.or.`) | `reduce(+:s)` (one `reduce` per operator) |
 | an element copy `b(i) = a(i)` | `do concurrent (i = ...)` with the assignment |
 | an outer independent loop around an inner sequential one | `do concurrent` over the outer index; the inner loop stays a plain `do` with `!$acc loop seq` |
@@ -184,6 +184,19 @@ contains
   end subroutine columns
 end module columns_mod
 ```
+
+Never list a scratch array in `local_init(...)`: `nvfortran` copies
+its host value to the GPU on every execution of the loop (`Generating
+implicit copyin(work(:))`, one upload in Phase 4d's count). When each
+iteration needs initial values, list the array in `local(...)` and
+assign every element at the top of the body, one element per
+statement or in a `!$acc loop seq` loop (`work(1) = 1.0_dp; work(2) =
+w0`); an array constructor (`work = [1.0_dp, w0]`) also costs a
+transfer per execution. Measured with a `real(dp) :: work(3)` on HPC
+SDK 25.7, `-gpu=mem:managed`: `local_init(work)` 1 upload,
+`local(work)` with an array constructor in the body 1 download,
+`local(work)` with element assignments or a `!$acc loop seq` loop 0
+transfers; all four printed the expected result.
 
 The `error stop` sits on the host, before the loop: inside the body it
 is a compile error (see [Body rules](#body-rules)). An original whose
@@ -331,9 +344,10 @@ allocations: {file}:{function}: <dummy or module variable>=<heap|fixed|global|ex
 ```
 
 A scratch array that the translated procedure declares itself and
-lists in `local(...)` or `local_init(...)` is not recorded: each
+lists in `local(...)`, written as in
+[Per-iteration scratch](#per-iteration-scratch), is not recorded: each
 iteration gets its own copy on the GPU, and Phase 4d's transfer count
-stays `0` (see [Per-iteration scratch](#per-iteration-scratch)).
+stays `0`. This pack never lists an array in `local_init(...)`.
 
 `heap` is an `allocate` or an automatic array in a project source.
 `fixed` is a local array with constant bounds, `global` a module array

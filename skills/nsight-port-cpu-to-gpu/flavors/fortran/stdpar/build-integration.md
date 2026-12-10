@@ -10,15 +10,16 @@ in order; every later procedure only needs
 [Adding a translated function](#adding-a-translated-function).
 
 Every flag below was taken from `nvfortran -help -stdpar`, `nvfortran
--help -gpu`, `nvfortran -help -Minfo`, `nvfortran -help -cpp`,
-`nvfortran -help -module` and `nvfortran -help -Mnomain` of NVIDIA HPC
-SDK 25.7, and `-cpp` / `-J` from the GNU Fortran manual. On another SDK
-version, confirm each with the same commands.
+-help -gpu`, `nvfortran -help -Minfo`, `nvfortran -help -cpp` and
+`nvfortran -help -module` of NVIDIA HPC SDK 25.7, and `-cpp` / `-J`
+from the GNU Fortran manual. On another SDK version, confirm each with
+the same commands.
 
 Verified on NVIDIA HPC SDK 25.7 (`nvfortran` 25.7, CUDA 12.9) under WSL 2
 with `memory_mode` `managed`; `unified` not run (programs built with it
-stop at start-up on WSL 2); `compute-sanitizer` 2025.2.1 on the
-standalone test ended `ERROR SUMMARY: 0 errors`.
+stop at start-up on WSL 2); the sanitizer command of
+[Phase 4d](translation.md#phase-4d-verify-numerical-correctness) (Compute Sanitizer 2025.2.1) on the
+standalone test ended `ERROR SUMMARY: 0 errors` in `managed`.
 
 ## Principles
 
@@ -140,10 +141,15 @@ by a Fortran compiler other than `nvfortran` (`gfortran`, `ifx`):
 - A `gfortran` library's objects link into the GPU build when the
   GFortran runtime is on the link line; without it the link stops with
   `undefined reference to '_gfortran_st_write'` (measured). Write it on
-  the GPU path only. Make: append `-lgfortran` to `LDLIBS` inside
-  `ifeq ($(USE_STDPAR),1)`. CMake: add
-  `target_link_libraries(<executable> PRIVATE gfortran)` inside
-  `if(USE_STDPAR)` for every executable that links the library.
+  the GPU path only. Make: add `LDLIBS += -lgfortran` to the
+  `ifeq ($(USE_STDPAR),1)` block that holds `SRCS += $(STDPAR_SRCS)`,
+  below the `LDLIBS :=` line; never to the first `ifeq`, whose values
+  `LDLIBS :=` then wipes. CMake: add
+  `target_link_libraries(<executable> PRIVATE gfortran)`, for every
+  executable that links the library, to the `if(USE_STDPAR)` block
+  placed after the targets (the one holding the translated
+  `target_sources`); never to the first `if(USE_STDPAR)`, which comes
+  before any target exists.
 - Its `.mod` files cannot be read by `nvfortran`: a `use` of one of its
   modules stops the GPU build with `NVFORTRAN-F-0004-Corrupt or Old Module file`.
 - An array it allocates is not managed: a `do concurrent` that touches

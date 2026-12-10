@@ -14,8 +14,9 @@ Every flag below was taken from `nvc++ -help -stdpar`, `nvc++ -help
 25.7. On another SDK version, confirm each with the same four commands.
 
 Verified on NVIDIA HPC SDK 25.7 (nvc++ 25.7, CUDA 12.9) under WSL 2
-with `memory_mode` `managed`; `unified` not run; `compute-sanitizer`
-2025.2.1 on the standalone test ended `ERROR SUMMARY: 0 errors`.
+with `memory_mode` `managed`; `unified` not run; the sanitizer command
+of [Phase 4d](translation.md#phase-4d-verify-numerical-correctness) (Compute Sanitizer 2025.2.1) on the
+standalone test ended `ERROR SUMMARY: 0 errors` in `managed`.
 
 ## Principles
 

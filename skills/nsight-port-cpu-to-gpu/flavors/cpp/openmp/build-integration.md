@@ -16,8 +16,8 @@ same three commands.
 
 Verified on NVIDIA HPC SDK 25.7 (nvc++ 25.7, CUDA 12.9) under WSL 2
 with `memory_mode` `separate` and `managed`; `unified` not verified;
-`compute-sanitizer` 2025.2.1 on the standalone test ended `ERROR
-SUMMARY: 0 errors` in `separate` and in `managed`.
+the sanitizer command of [Phase 4d](translation.md#phase-4d-verify-numerical-correctness) (Compute Sanitizer 2025.2.1) on the standalone
+test ended `ERROR SUMMARY: 0 errors` in `separate` and in `managed`.
 
 ## Principles
 

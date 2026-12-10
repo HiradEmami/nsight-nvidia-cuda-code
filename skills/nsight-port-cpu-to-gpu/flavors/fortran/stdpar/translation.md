@@ -179,9 +179,11 @@ nothing.
    [The managed-mode rule](patterns.md#the-managed-mode-rule), for the
    arrays that reach the loops from outside the procedure (dummy
    arguments, module variables). A scratch array the translated
-   procedure declares and lists in `local(...)` or `local_init(...)` is
-   not recorded. A `fixed`, `global` or `external` entry stops here and
-   goes back to planning.
+   procedure declares and lists in `local(...)`, written as in
+   [Per-iteration scratch](patterns.md#per-iteration-scratch), is not
+   recorded; this pack never lists an array in `local_init(...)`. A
+   `fixed`, `global` or `external` entry stops here and goes back to
+   planning.
 
 3. **Create the test directory:**
    ```bash
