@@ -139,6 +139,17 @@ Set the reduction variable's start value before the loop, as the
 original does. The GPU sums in a different order than the CPU loop, so
 the result never agrees bit for bit with the CPU.
 
+Every execution of a loop with `reduce(...)` copies the reduction
+variable to the device and back: the transfer notifier prints one
+`upload` and one `download` line of the scalar's size per execution,
+under the variable's name (`variable=s bytes=8`). Where the compiler
+inlined a function whose result is the reduction variable, the name is
+`..inline` (`-Minfo=inline` then prints `sum_sq inlined` and
+`Generating reduction(+:..inline)`). Measured with `nvfortran` 25.7,
+`-stdpar=gpu`, on `sum_sq` above called 4 and 8 times in a run: 4 and 8
+lines each way. These are not array transfers: Phase 4d's transfer
+count passes them.
+
 ### Inner loops
 
 `nvfortran` 25.7 parallelizes a plain `do` loop inside a `do
@@ -347,7 +358,7 @@ A scratch array that the translated procedure declares itself and
 lists in `local(...)`, written as in
 [Per-iteration scratch](#per-iteration-scratch), is not recorded: each
 iteration gets its own copy on the GPU, and Phase 4d's transfer count
-stays `0`. This pack never lists an array in `local_init(...)`.
+has no line for it. This pack never lists an array in `local_init(...)`.
 
 `heap` is an `allocate` or an automatic array in a project source.
 `fixed` is a local array with constant bounds, `global` a module array
@@ -356,7 +367,7 @@ library allocates. Any `fixed`, `global` or `external` entry stops the
 translation: it goes back to planning as a Phase 2 refactor task that
 makes the storage allocatable in project code, or, for an `external`
 buffer, to the user. Phase 4d's transfer count then confirms the line:
-a correct one gives `0`.
+with a correct one it lists no array.
 
 ### Calls inside a loop — host statements between calls
 

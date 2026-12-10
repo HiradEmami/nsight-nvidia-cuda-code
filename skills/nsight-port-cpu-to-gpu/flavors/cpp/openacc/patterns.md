@@ -188,7 +188,8 @@ the region still runs, correctly, but copies the buffer in and out on
 source with `nvc++` (see
 [build-integration.md](build-integration.md)). Check with the
 transfer notifier — a managed run prints no `upload` or `download`
-lines:
+line for an array; the only lines it prints are those of reduction
+variables ([Reductions](#reductions)):
 
 ```bash
 NVCOMPILER_ACC_NOTIFY=2 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
@@ -352,10 +353,12 @@ Rules:
   outside the region.
 - Inside a `separate` data region the host copy is stale until the
   region ends or an `update self` runs.
-- Check the result with the transfer notifier on the program:
-  `NVCOMPILER_ACC_NOTIFY=2` must print a number of `upload` / `download`
-  lines that does not grow with the iteration count (`separate`), or
-  none (`managed`).
+- Check the result with the transfer check on the program
+  ([translation.md](translation.md#calls-inside-a-loop-required-before-phasesintegrate)):
+  for the arrays, the number of `upload` / `download` lines must not
+  grow with the iteration count (`separate`), or must be zero
+  (`managed`). A reduction variable's lines grow with it in both modes
+  ([Reductions](#reductions)).
 - **Deferral.** When the platform check or step 4 leaves the data
   unable to stay on the device, append one line to
   `progress.json:notes`:
@@ -383,6 +386,16 @@ for (int i = 0; i < n; ++i) {
 Initialize reduction variables before the loop. Operators: `+`, `*`,
 `max`, `min`, `&`, `|`, `^`, `&&`, `||`. Reductions reassociate on the
 GPU, so a reduction never agrees bit for bit with the CPU.
+
+Every launch of a loop with a `reduction` clause copies each reduction
+variable to the device and back, in every memory mode: the transfer
+notifier prints one `upload` and one `download` line per variable per
+launch, with its name and size (`variable=total bytes=8`). Measured
+with `nvc++` 25.7 on the loop above with a `float` sum added, called 4
+and 8 times in a run: 4 and 8 `upload` lines and as many `download`
+lines per variable, with `-gpu=mem:managed` and with
+`-gpu=mem:separate`; the `float` printed `bytes=4`. These are not array
+transfers: the transfer check in translation.md leaves them out.
 
 ## Private variables
 

@@ -626,15 +626,23 @@ If the call site sits inside a loop:
 2. Apply [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device)
    to that loop.
 3. Run the dual-path verification again, then the transfer check on the
-   GPU program:
+   GPU program, which lists the transfers by direction and variable:
    ```bash
    source .nsight-ai-port/env.sh
-   NVCOMPILER_ACC_NOTIFY=2 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/myproj" 2>&1 | grep -cE '^(upload|download) CUDA data'
+   NVCOMPILER_ACC_NOTIFY=2 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/myproj" 2>&1 \
+     | grep -E '^(upload|download) CUDA data' \
+     | sed -E 's/^(upload|download).* variable=([^ ]+) bytes=([0-9]+).*/\1 \2 \3/' | sort | uniq -c
    ```
    with the project's program and arguments, as `run_correctness.sh`
-   runs it, in place of `myproj`. `managed` / `unified`: `0`.
-   `separate`: a count that does not grow with the iteration count;
-   run it again on a shorter case to confirm, when the program has one.
+   runs it, in place of `myproj`. Each line is a count, a direction, a
+   variable and its size in bytes (`4 upload total 8`,
+   `1 upload a[:n] 8000`). Leave out the lines of reduction variables:
+   a variable named in a `reduction(...)` clause, with as many `upload`
+   as `download` lines, which grow with the iteration count in every
+   memory mode ([Reductions](patterns.md#reductions)). Of the lines
+   that remain, `managed` / `unified`: there are none. `separate`:
+   their counts do not grow with the iteration count; run it again on
+   a shorter case to confirm, when the program has one.
 4. Commit the caller and the port state:
    ```bash
    git add -- src/physics/solver.cpp .nsight-ai-port

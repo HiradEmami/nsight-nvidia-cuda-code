@@ -678,14 +678,21 @@ If the call site sits inside a loop:
    source .nsight-ai-port/env.sh
    N="$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_program.txt"
    OMP_TARGET_OFFLOAD=MANDATORY NVCOMPILER_ACC_NOTIFY=3 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/myproj" > "$N" 2>&1
-   grep -cE '^(upload|download) CUDA data' "$N"   # transfers
+   grep -E '^(upload|download) CUDA data' "$N" \
+     | sed -E 's/^(upload|download).* variable=([^ ]+) bytes=([0-9]+).*/\1 \2 \3/' | sort | uniq -c   # transfers
    grep -c 'launch CUDA kernel' "$N"       # launches: 1 or more
    ```
    with the project's program and arguments, as `run_correctness.sh`
    runs it, in place of `myproj` (`NVCOMPILER_ACC_NOTIFY=3` prints both
    launches and transfers). A launch count of `0` fails the check:
    the regions ran on the host, and a host run moves nothing.
-   Transfers, `managed` / `unified`: `0`. `separate`: a count that does
+   Each transfer line is a count, a direction, a variable and its size
+   in bytes (`4 upload total 8`, `1 upload a[:n] 8000`). Leave out the
+   lines of reduction variables: a variable named in a `reduction(...)`
+   clause, with as many `upload` as `download` lines, which grow with
+   the iteration count in every memory mode
+   ([Reductions](patterns.md#reductions)). Of the lines that remain,
+   `managed` / `unified`: there are none. `separate`: their counts do
    not grow with the iteration count; run it again on a shorter case to
    confirm, when the program has one.
 4. Commit the caller and the port state:

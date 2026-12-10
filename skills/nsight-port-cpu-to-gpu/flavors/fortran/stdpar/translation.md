@@ -562,13 +562,14 @@ N="$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_{function}.txt"
 NVCOMPILER_ACC_NOTIFY=3 "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" > "$V" 2> "$N"; echo "exit $?"
 grep -cx 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}' "$V"                                    # marker: 1
 grep -cE '^launch CUDA kernel +file=[^ ]*/{function}_stdpar\.f90 function={function}_stdpar line=' "$N"   # launches: 1 or more
-grep -cE '^(upload|download) CUDA data' "$N"                                                   # transfers: 0
+grep -E '^(upload|download) CUDA data' "$N" | sed -E 's/^(upload|download).* variable=([^ ]+) bytes=([0-9]+).*/\1 \2 \3/' | sort | uniq -c   # transfers: none but reduce variables
 grep -E 'VERIFICATION|TEST' "$V"                                                               # every label PASSED
 ```
 
 The first run must print `exit 0`, the marker count `1` (under MPI, see
-below), a launch count of `1` or more, a transfer count of `0`,
-`VERIFICATION PASSED` for every label and `TEST PASSED`.
+below), a launch count of `1` or more, no transfer line but those of
+`reduce` variables (**Transfer count** below), `VERIFICATION PASSED`
+for every label and `TEST PASSED`.
 
 - **Launch count.** It counts the kernels launched from this
   procedure's translated file, by file and procedure name, and is the
@@ -580,16 +581,21 @@ below), a launch count of `1` or more, a transfer count of `0`,
   missing from the GPU source list, or `-stdpar=gpu` missing from its
   compile line), not a numerical one. Fix the wiring before touching
   the math.
-- **Transfer count.** In `managed` and `unified` mode a correct port
-  moves no data explicitly. Any `upload` or `download` line names the
-  file, procedure and line of the loop that copied an array that is not
-  managed: fixed-size, global, foreign-heap data, or a derived-type
-  variable used in the body
+- **Transfer count.** Each line is a count, a direction, a variable and
+  its size in bytes (`4 upload s 8`). In `managed` and `unified` mode a
+  correct port moves no array. The lines of a `reduce` variable pass:
+  as many `upload` as `download` lines, of one scalar's size, under the
+  variable's name or under `..inline`
+  ([Reductions](patterns.md#reductions)). Every other line fails, and
+  the same variable's `upload` or `download` line in the notify file
+  names the file, procedure and line of the loop that copied it. An
+  array there is not managed: fixed-size, global, foreign-heap data, or
+  a derived-type variable used in the body
   ([The managed-mode rule](patterns.md#the-managed-mode-rule)). Fix the
   storage (back to planning) or flatten the derived type, then run the
-  block again. A line with `bytes=4` or `bytes=8` naming a scalar is a
-  scalar the body passes to a device utility by reference: give that
-  utility's scalar `intent(in)` arguments `value`
+  block again. A scalar there (`4` or `8` bytes) that is no `reduce`
+  variable is one the body passes to a device utility by reference:
+  give that utility's scalar `intent(in)` arguments `value`
   ([device-utils.md](device-utils.md), Step 3).
 - **Marker count above `1`**, in a single-process run: the translated
   body's `save` flag is missing; fix the marker. Under MPI, the
@@ -742,7 +748,7 @@ N="$NSIGHT_AI_PORT_BUILD_DIR/gpu/notify_run.txt"
 USE_STDPAR=1 NVCOMPILER_ACC_NOTIFY=3 bash .nsight-ai-port/run_correctness.sh 2> "$N"; echo "exit $?"
 grep -cx 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}' run_stdout.txt                            # marker: 1
 grep -cE '^launch CUDA kernel +file=[^ ]*/{function}_stdpar\.f90 function={function}_stdpar line=' "$N"   # launches: 1 or more
-grep -cE '^(upload|download) CUDA data' "$N"                                                   # transfers: 0
+grep -E '^(upload|download) CUDA data' "$N" | sed -E 's/^(upload|download).* variable=([^ ]+) bytes=([0-9]+).*/\1 \2 \3/' | sort | uniq -c   # transfers: none but reduce variables
 
 # 5. Standalone test
 source .nsight-ai-port/env.sh && "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
@@ -753,13 +759,15 @@ already records `sanitizer: not run` for this machine.
 
 Step 4 must print `exit 0` (the run script's gold comparison passed), a
 marker count of `1` (under MPI, the count Phase 4d expects), a launch
-count of `1` or more and a transfer count of `0`. Marker `0`: the GPU
+count of `1` or more and no transfer line but those of `reduce`
+variables (Phase 4d's **Transfer count**). Marker `0`: the GPU
 path did not execute: `-DUSE_STDPAR` did not reach the file with the
 call site, or the run script ran the CPU binary (see the verification
 guide). Marker above `1`: see Phase 4d. Marker `1` with launches `0`:
 the translated procedure ran on the host; see the launch-count bullet
-of Phase 4d. Transfers above `0`: a `do concurrent` touched an array
-the program allocates outside managed memory; the `upload` lines name
+of Phase 4d. An array in the transfer list: a `do concurrent` touched
+an array the program allocates outside managed memory; its `upload`
+lines in the notify file name
 the loop, and the array goes back to planning as a Phase 2 refactor
 task (record it in `progress.json:notes` as `transfers:
 {file}:{function}: <array>: <reason>` until then).
