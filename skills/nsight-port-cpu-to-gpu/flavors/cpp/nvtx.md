@@ -41,8 +41,12 @@ For a one-off named range use the macro form:
 NVTX3_FUNC_RANGE();                  // range named after the function
 ```
 
-Prefer the header-only C++ API. Only fall back to the C API + explicit
-link library if `nvtx3/nvtx3.hpp` is unavailable.
+Prefer the header-only C++ API in C++ files. A C file uses the C API
+of the same header-only NVTX 3, `nvtx3/nvToolsExt.h`
+([C sources](#c-sources-configjsonsource_dialect-is-c)). Neither needs a
+link library;
+[Linking](#linking-only-if-not-using-the-header-only-api) applies only
+to an NVTX that is not the header-only `nvtx3`.
 
 ### Finding the NVTX 3 headers
 
@@ -125,7 +129,8 @@ the C API of the same header-only NVTX 3: `#include
 `nvtxRangePop()` to close it, before every `return` inside the range
 and at its end. It needs no link library: on HPC SDK 25.7 a C program
 built with this API by `gcc` and by `nvc`, with no NVTX library on the
-link line, built and ran. Every C++ example below takes this form
+link line, built and ran. Every C++ example in this file, above and
+below, takes this form
 (`nvtx3::scoped_range it{"iter:timestep"};` becomes
 `nvtxRangePushA("iter:timestep");` with its `nvtxRangePop();` where the
 C++ scope ends). The probe, for a C project, with `COMPILERS` set to

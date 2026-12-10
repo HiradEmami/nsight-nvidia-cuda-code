@@ -11,7 +11,7 @@ how you confirm what the compiler did with each directive.
 
 In a C project (`config.json:source_dialect` is `c`), the snippets
 below take the C forms of
-[C sources](translation.md#c-sources).
+[c-sources.md](../c-sources.md#c-forms-of-c-constructs).
 
 ## Core Directives
 

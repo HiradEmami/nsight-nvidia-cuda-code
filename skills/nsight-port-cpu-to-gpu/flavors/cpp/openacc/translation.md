@@ -15,8 +15,8 @@ This pack accelerates **C and C++** with OpenACC directives, in
 always `"sibling"`). The steps below are a same-language port
 (`from_lang == to_lang == cpp`); a Fortran codebase is never offered
 this pack. In a C project (`config.json:source_dialect` is `c`), read
-[C sources](#c-sources) first: it gives the C form of every file,
-snippet and command below.
+[C sources](#c-sources) first: with [c-sources.md](../c-sources.md),
+it gives the C form of every file, snippet and command below.
 
 Names used below:
 
@@ -716,16 +716,18 @@ If a session is interrupted, check `.nsight-ai-port/progress.json`:
 This section applies when `config.json:source_dialect` is `c`: a C
 project (Q1b in
 [setup-guide.md](../../../references/setup-guide.md#q1b-detect-source-language--from_lang-source_dialect)).
-Every phase above runs as written, in C, with the changes below. The
-build side is the section
+Every phase above runs as written, in C, with this pack's C file names,
+compiler and snippets below. The rules that are the same for every
+pack (C99 and `restrict`, the C form of each C++ construct in the
+snippets above, the C harness contract) are in
+[c-sources.md](../c-sources.md); the build side is the section
 [C sources](build-integration.md#c-sources) of build-integration.md.
 
 ### Files
 
-Every `.cpp` in a path or file name this pack gives for a file of the
-port (the original, the translated function, its declaration, the
-tests, the device utilities, the harness) reads `.c`, and every `.hpp`
-reads `.h`, in the commands and grep patterns that name them too:
+Every `.cpp` in a path, file name, command or grep pattern of this
+pack that names a file of the port reads `.c`, and every `.hpp` reads
+`.h`:
 
 | Artifact | Path |
 |----------|------|
@@ -739,31 +741,11 @@ reads `.h`, in the commands and grep patterns that name them too:
 The build files are the exception: what changes in them is in
 build-integration.md.
 
-### Language
+### Compiler
 
-Every file the port writes is C99, the test `main` among them: a C++
-test would not exercise the C build the project ships (see
-[A C project](../../../references/verification-guide.md#a-c-project-source_dialect-c)).
-`nvc -acc=gpu` compiles the translated file. It takes the original's
-parameters with `restrict` on each pointer parameter, in its
-declaration and its definition; leave `restrict` off two pointer
-parameters through which a call site passes the same or overlapping
-arrays (a C99 rule: no run here covers an aliasing call). No references, templates, classes, namespaces, overloads or
-default arguments.
-
-The C form of each C++ construct in this pack's snippets:
-
-| C++ in a snippet | C |
-|------------------|---|
-| `#include <cstdio>`, `<cmath>`, `<vector>` | `#include <stdio.h>`, `<math.h>`, `<stdlib.h>` |
-| `std::printf`, `std::sin`, `std::fabs`, `std::fmax` | `printf`, `sin`, `fabs`, `fmax` |
-| `int main()` | `int main(void)` |
-| `std::vector<T> v(m);`, then `v.data()` | `T *v = malloc((size_t)m * sizeof *v);` with a `NULL` check that returns `1`, then `v`; `free(v)` before the function's last `return` |
-| `static bool marker_printed = false;`, `marker_printed = true;` | `static int marker_printed = 0;`, `marker_printed = 1;` |
-| an `inline` device utility | a `static inline` one (run with `nvc` and `gcc`; a plain C99 `inline` definition, not run, can leave an undefined reference) |
-| `#include <nvtx3/nvtx3.hpp>` and `nvtx3::scoped_range fn{"<name>"};` | `#include <nvtx3/nvToolsExt.h>` and `nvtxRangePushA("<name>");`, with `nvtxRangePop();` before every `return` of the function and at its end |
-| a container assignment `u = u_new;` (patterns.md) | its C form, `memcpy(u, u_new, n * sizeof *u);`: the same host statement |
-| a member `p_` or `this` inside a region (patterns.md) | a struct field (`s->p`, `s.p`): the same rule, a local taken before the region |
+`nvc -acc=gpu` compiles every C file on the GPU path, the translated one
+among them, and links. The translated file is C99 with `restrict`
+pointer parameters ([Language](../c-sources.md#language)).
 
 ### Phase 4b in C
 
@@ -868,13 +850,7 @@ cp "$SKILL_DIR/assets/test-harness/compare_field.h" \
    "$NSIGHT_AI_PORT_SOURCE_DIR/openacc/test/"
 ```
 
-Its contract, the C form of the C++ one above:
-
-| Call | What it does |
-|------|--------------|
-| `nsight_ai_port_tolerances_for(sizeof(double))` | element-size defaults (`sizeof(float)` for a `float` field), then `WMAD_TOL` / `ABS_TOL` / `REL_TOL` / `REL_FLOOR` / `MAX_REL_CHECK` from the environment |
-| `nsight_ai_port_compare_field_f64(candidate, reference, n, &tol, weights)` | a `double` field (`nsight_ai_port_compare_field_f32`: a `float` one); `weights` is the cell volume or area on a non-uniform mesh, `NULL` on a uniform one |
-| `nsight_ai_port_report_and_gate(&result, &tol, label)` | prints `wmad`, `max_rel`, `n_exceed` of `n_total`, and the worst flat index; returns `1` on pass, `0` on failure |
+Its contract is in [The C harness](../c-sources.md#the-c-harness).
 
 The two headers, at file scope after the test's other `#include`s:
 
@@ -913,7 +889,7 @@ The block in `main()`, before the `free` calls:
 Each further comparison (another output, another branch) is one more
 `nsight_ai_port_compare_field_f64` and
 `nsight_ai_port_report_and_gate` pair, labelled by the label table
-above.
+of Phase 4d above.
 
 ### Phase 4e in C
 

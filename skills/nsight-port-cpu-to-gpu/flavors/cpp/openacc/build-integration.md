@@ -16,6 +16,12 @@ Verified on NVIDIA HPC SDK 25.7 (nvc++ 25.7, CUDA 12.9) under WSL 2
 with `memory_mode` `separate` and `managed`; `unified` not verified;
 the sanitizer command of [Phase 4d](translation.md#phase-4d-verify-numerical-correctness) (Compute Sanitizer 2025.2.1) on the standalone
 test ended `ERROR SUMMARY: 0 errors` in `separate` and in `managed`.
+C sources (`source_dialect: c`), on the same SDK and host: an
+independent port of a C program in `separate` (the standalone test
+passed, the GPU run printed the marker, the sanitizer command ended
+`ERROR SUMMARY: 0 errors`, the `gcc` CPU build passed afterwards);
+in `managed`, the standalone test and the sanitizer command, in the
+pack author's port of the same program.
 
 ## Principles
 
@@ -166,7 +172,10 @@ ifneq ($(NSIGHT_AI_PORT_NVTX_INC),)
   INCLUDES += -I$(NSIGHT_AI_PORT_NVTX_INC)
 endif
 # Any header change rebuilds every object; so does any Makefile change,
-# which is how a new MEMORY_MODE reaches objects already built.
+# which is how a new MEMORY_MODE reaches objects already built. One glob
+# per project directory in INCLUDES: {parent}/*.hpp {parent}/*.h {parent}/openacc/*.hpp
+# openacc/test/*.hpp; sources at the source root ({parent} = .) give
+# *.hpp *.h openacc/*.hpp openacc/test/*.hpp.
 HDRS     := $(wildcard src/*/*.hpp src/*/*.h src/*/openacc/*.hpp openacc/test/*.hpp) \
             Makefile
 
@@ -375,12 +384,13 @@ trusting exit code 0:
 
 ```bash
 source .nsight-ai-port/env.sh
-# Which compiler ran, and did the guard reach it? (GPU path)
+# Which compiler ran (one count per compile or link command), and did
+# the guard reach it? (GPU path)
 # Make:
-make -n USE_OPENACC=1 2>&1 | grep -E 'nvc\+\+|g\+\+' | head
+make -n USE_OPENACC=1 2>&1 | sed 's/^.*&& //' | awk '{print $1}' | sed 's|.*/||' | grep -xE 'nvc\+\+|nvc|g\+\+|gcc' | sort | uniq -c
 make -n USE_OPENACC=1 2>&1 | grep -c -- -DUSE_OPENACC     # expect > 0
 # CMake, instead (rebuilds the GPU tree from scratch and prints every command):
-cmake --build "$NSIGHT_AI_PORT_BUILD_DIR/gpu" --clean-first -v 2>&1 | grep -E 'nvc\+\+|g\+\+' | head
+cmake --build "$NSIGHT_AI_PORT_BUILD_DIR/gpu" --clean-first -v 2>&1 | sed 's/^.*&& //' | awk '{print $1}' | sed 's|.*/||' | grep -xE 'nvc\+\+|nvc|g\+\+|gcc' | sort | uniq -c
 cmake --build "$NSIGHT_AI_PORT_BUILD_DIR/gpu" --clean-first -v 2>&1 | grep -c -- -DUSE_OPENACC     # expect > 0
 
 # Did objects land in the configuration's tree?
@@ -537,26 +547,26 @@ compiler) wherever it names `g++`, and these changes:
    - `LDLIBS` holds the project's own link libraries, the same value on
      both paths, and ends every link line. A program that calls
      `<math.h>` functions has `LDLIBS := -lm`: `gcc` does not link the
-     math library by itself (stated, not run here), and the C test of
-     Phase 4b calls `sin` and `fabs`.
+     math library by itself (on HPC SDK 25.7's host, `gcc -O2 -std=c99`
+     of a file calling `sin` stopped with `undefined reference to 'sin'`
+     until `-lm` was added; `nvc` linked it without `-lm`), and the C
+     test of Phase 4b calls `sin` and `fabs`.
    - Every link rule, the program's and each test's, is
      `$(CC) $(LDFLAGS) $^ -o $@ $(LDLIBS)`. An `nvc -acc=gpu` link brings
      the OpenACC runtime, as an `nvc++ -acc=gpu` link does.
    - `SRCS`, `ACC_SRCS`, the test objects and `HDRS` name `.c` and `.h`
-     files:
-     `HDRS := $(wildcard src/*/*.h src/*/openacc/*.h openacc/test/*.h) Makefile`.
+     files. `HDRS` has one `*.h` glob per project directory in `INCLUDES`,
+     `$(wildcard {parent}/*.h {parent}/openacc/*.h openacc/test/*.h) Makefile`:
+     `$(wildcard *.h openacc/*.h openacc/test/*.h) Makefile` for sources at the
+     source root, `$(wildcard src/physics/*.h src/physics/openacc/*.h openacc/test/*.h) Makefile`
+     for sources under `src/physics`.
    - The `CXX` and `CXXFLAGS` lines and the `%.cpp` rule stay, unused,
      as the `CC` lines stay in a project without C sources.
 3. **CMake.** The project is `project(... C)`, so the block's C++ check
    never fires and its C check requires `nvc`. The build script stays
    as written; CMake then warns that `CMAKE_CXX_COMPILER` was not used
    by the project, which is expected.
-4. **Verify the build did what you asked.** The compiler check matches
-   C compilers too. Make:
-   ```bash
-   source .nsight-ai-port/env.sh
-   make -n -B USE_OPENACC=1 2>&1 | grep -E '^(nvc|gcc|nvc\+\+|g\+\+) ' | awk '{print $1}' | sort | uniq -c
-   ```
-   On the GPU path it prints `nvc` only, one count for every compile
-   and link line. CMake: in the check of that section, the pattern is
-   `grep -E '/(nvc|gcc|nvc\+\+|g\+\+) '`.
+4. **Verify the build did what you asked.** The compiler check of
+   [Verify the build did what you asked](#verify-the-build-did-what-you-asked)
+   counts C compilers too: on the GPU path it prints `nvc` only, one
+   count for every compile and link command.

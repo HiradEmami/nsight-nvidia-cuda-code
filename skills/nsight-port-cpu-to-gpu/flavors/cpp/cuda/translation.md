@@ -137,7 +137,7 @@ difference of exactly 0.0, and verifies nothing.
 
 3. **Write test program** — in the **original language** (see
    [Test `main` must be in the original language](../../../references/verification-guide.md#test-main-must-be-in-the-original-language)),
-   which here is C++:
+   which here is C++ (C in a C project: [c-sources.md](../c-sources.md)):
    `src/physics/cuda/test/test_{function}/test_{function}.cpp`
 
    ```cpp

@@ -149,8 +149,9 @@ Exit code 0 does not mean the build did what you intended. After the
 first build of each configuration, confirm:
 
 ```bash
-# Which compiler actually ran, and did the guard reach it?
-make -n 2>&1 | grep -E 'nvcc|nvc\+\+|nvfortran|gfortran|g\+\+' | head
+# Which compiler actually ran (one count per compile or link command),
+# and did the guard reach it?
+make -n 2>&1 | sed 's/^.*&& //' | awk '{print $1}' | sed 's|.*/||' | grep -xE 'nvcc|nvc\+\+|nvc|nvfortran|gfortran|g\+\+|gcc' | sort | uniq -c
 make -n 2>&1 | grep -c -- -DUSE_{FRAMEWORK}    # expect > 0 on the GPU path
 
 # Did objects land in the configuration-specific tree?
@@ -307,47 +308,15 @@ What the translated file is depends on the pack's
   translated file is C as well. That section, and the section "C
   sources" of the pack's `build-integration.md`, give the file names,
   the compiler and the driver that links.
-- **It has none.** The pack has no C form, and its translated file stays
-  C++, under the pack's own file names and compiler. Its header, which
-  the C call site and the C test include, must also compile as C: C
-  types only, and the declaration inside an `extern "C"` block that only
-  C++ sees:
-  ```c
-  #pragma once
-  #ifdef __cplusplus
-  extern "C" {
-  #endif
-  void compute_kernel_{framework}(const double *input, double *output,
-                                  int nx, int ny, int nz);
-  #ifdef __cplusplus
-  }
-  #endif
-  ```
-  The translated C++ file includes that header before its definition,
-  so the definition gets C linkage. The test is
-  `test_{function}.c`, written by the pack's Phase 4b and 4d with the C
-  harness of the table in
-  [`compare_field` is shipped source](#compare_field-is-shipped-source-not-something-you-write)
-  in place of `compare_field.hpp`, whose calls take their C names
-  (`nsight_ai_port_tolerances_for(sizeof(double))`,
-  `nsight_ai_port_compare_field_f64(candidate, reference, n, &tol, NULL)`,
-  `nsight_ai_port_report_and_gate(&result, &tol, label)`, which returns
-  `0` on failure). Every C file, the test among them, is compiled by the
-  C compiler that the pack's `build-integration.md` gives C sources on
-  the GPU path, or by the project's own C compiler where it names none.
-  The test and the program are linked by the command that links the
-  pack's C++ tests, with the project's own link libraries (`-lm`) at
-  its end. A C++ statement that the pack writes into the test `main` or
-  the caller, such as a library's initialize and finalize calls, goes
-  into an `extern "C"` function defined in the translated C++ file,
-  which the C code calls.
+- **It has none.** The pack has no C form: its translated file stays
+  C++, behind a header that C code can include, and every other file
+  of the port is C, built by a C rule that carries the guard.
 
-The second case was run with one pack that has no C form (HPC SDK 25.7,
-`managed`: the header above, a C test `main` with `compare_field.h`
-compiled by `nvc`, linked by the pack's `nvc++` link command; it printed
-the marker and `VERIFICATION PASSED`). The same objects linked by `nvc`
-failed with undefined C++ library symbols, which is why the C++ driver
-links. No run backs the initialize and finalize wrapper.
+Both cases follow
+[flavors/cpp/c-sources.md](../flavors/cpp/c-sources.md): the C99 rules,
+the C form of each C++ construct in a pack's snippets, the C harness
+contract, and, for the second case, the header, the C build rule and
+the link.
 
 ## GPU Execution Marker
 

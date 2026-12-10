@@ -78,8 +78,22 @@ the nested pack `flavors/{lang}/{framework}/manifest.json` (looked
 up by `manifest.id`, e.g. `fortran-openacc`). If anything is missing
 or the GPU is not accessible, report the failure and stop.
 
+**A C project** (`source_dialect: c`) whose pack's `translation.md` has
+a section "C sources" compiles its GPU code with the C compiler that
+the pack's `build-integration.md` section "C sources" names. Pass that
+compiler as the second argument, and it is checked in place of the
+manifest's:
+
+```bash
+scripts/gpu-check.sh ${to_lang}-${framework} nvc
+```
+
+A C project whose pack has no such section runs the check as written:
+the manifest's compiler builds its translated file.
+
 Record in `.nsight-ai-port/config.json:gpu_environment`:
-- `compiler_path`: output of `which <compiler>` from manifest
+- `compiler_path`: output of `which <compiler>` for the compiler the
+  check ran on (the manifest's, or the one passed as the second argument)
 - `compute_capability`: from `nvidia-smi --query-gpu=compute_cap`
 - `cuda_version`: from `nvidia-smi` driver output
 
@@ -897,6 +911,9 @@ Q2 fields:
 scripts/gpu-check.sh ${to_lang}-${framework}
 scripts/profile-check.sh ${to_lang}-${framework}
 ```
+
+(A C project: `gpu-check.sh` takes the C compiler as a second argument
+when [GPU Environment Check](#gpu-environment-check) says so.)
 
 If `profile-check.sh` warns that CPU sampling prerequisites are
 not met, report to the user before Round 0 (see nsys profiling
