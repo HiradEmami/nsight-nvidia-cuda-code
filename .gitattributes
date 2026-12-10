@@ -1,2 +1,3 @@
 # These scripts run inside WSL from a Windows checkout; CRLF would break bash.
 dev/wsl-toolchain/*.sh text eol=lf
+skills/*/scripts/*.sh text eol=lf

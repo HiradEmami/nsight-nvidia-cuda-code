@@ -296,8 +296,9 @@ else
         echo "export NVHPC_ROOT=\"$SDK_ROOT\""
         echo "export NSIGHT_SKILL_CUDA_DIR=\"$CUDA_DIR\""
         echo "export PATH=\"$PATH_ADD:\$PATH\""
-        # A Kokkos built by this run is added after the build succeeds.
-        if [ "$WITH_KOKKOS" -eq 1 ] && [ -f "$KOKKOS_CFG" ]; then
+        # A Kokkos already installed is kept, with or without --with-kokkos;
+        # one built by this run is added after the build succeeds.
+        if [ -f "$KOKKOS_CFG" ]; then
             echo "export Kokkos_ROOT=\"$PREFIX/kokkos\""
         fi
     } | $SUDO tee "$ENV_FILE" >/dev/null
