@@ -4,7 +4,9 @@
 # Undo dev/wsl-toolchain/install.sh: purge the apt packages that script added,
 # delete the apt source and key it created, and delete its prefix (env.sh,
 # state, Kokkos). It reads $PREFIX/state, so it removes only what install.sh
-# recorded and leaves everything that was on the machine before.
+# recorded and leaves everything that was on the machine before. After an
+# install.sh run that stopped inside apt before recording its packages, it
+# takes them from that run's snapshot instead and says so in the plan.
 #
 # From Windows (repo root, PowerShell):
 #   wsl -d Ubuntu -u root -- bash dev/wsl-toolchain/remove.sh          # shows the plan
@@ -65,17 +67,31 @@ fi
 
 # ---------------------------------------------------------------------- plan --
 
-PKGS=()
-if [ -f "$STATE/pkgs.added" ]; then
-    while IFS= read -r p; do
-        [ -n "$p" ] || continue
-        # Purge only what is still installed.
-        if pkg_present "$p"; then PKGS+=("$p"); fi
-    done < "$STATE/pkgs.added"
+# install.sh records its packages when apt finishes. A run killed inside apt
+# leaves pkgs.pending behind, and an older install.sh that failed there left no
+# pkgs.added: either way the packages are on disk and not recorded. Take them
+# from that run's snapshot then: every package installed since pkgs.before.
+ADDED="$(mktemp)"
+trap 'rm -f "$ADDED" "$ADDED.new"' EXIT
+if [ -f "$STATE/pkgs.added" ]; then cat "$STATE/pkgs.added" > "$ADDED"; fi
+UNRECORDED=0
+if [ -f "$STATE/pkgs.before" ] && { [ ! -f "$STATE/pkgs.added" ] || [ -f "$STATE/pkgs.pending" ]; }; then
+    UNRECORDED=1
+    dpkg-query -W -f='${Package}\n' | LC_ALL=C sort -u \
+        | LC_ALL=C comm -13 <(LC_ALL=C sort -u "$STATE/pkgs.before") - \
+        | LC_ALL=C sort -u - "$ADDED" > "$ADDED.new"
+    mv -f "$ADDED.new" "$ADDED"
 fi
 
+PKGS=()
+while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    # Purge only what is still installed.
+    if pkg_present "$p"; then PKGS+=("$p"); fi
+done < "$ADDED"
+
 # apt also removes every package that depends on the ones purged. Ask it what
-# it would really remove, and refuse if that reaches beyond pkgs.added.
+# it would really remove, and refuse if that reaches beyond the list above.
 if [ "${#PKGS[@]}" -gt 0 ]; then
     SIM="$(apt-get -s purge "${PKGS[@]}" 2>&1)" \
         || die "apt-get -s purge failed, so the removal cannot be checked:
@@ -83,7 +99,7 @@ $SIM"
     EXTRA=()
     while read -r verb p _; do
         case "$verb" in Purg|Remv) ;; *) continue ;; esac
-        grep -qxF "$p" "$STATE/pkgs.added" || EXTRA+=("$p")
+        grep -qxF "$p" "$ADDED" || EXTRA+=("$p")
     done <<< "$SIM"
     if [ "${#EXTRA[@]}" -gt 0 ]; then
         die "Purging these packages would also remove packages install.sh did not add:
@@ -109,6 +125,12 @@ PREFIX_SIZE="$(du -sh "$PREFIX" 2>/dev/null | cut -f1)"
 step "Removal plan"
 say "  apt packages to purge (${#PKGS[@]}, about $PKG_GB GB; checked with apt-get -s purge):"
 if [ "${#PKGS[@]}" -gt 0 ]; then printf '    %s\n' "${PKGS[@]}"; else say "    (none)"; fi
+if [ "$UNRECORDED" -eq 1 ]; then
+    say "    NOTE: an install.sh run stopped inside apt before it recorded its"
+    say "    packages, so this list is every package installed since that run's"
+    say "    snapshot ($STATE/pkgs.before). That includes any you installed"
+    say "    yourself since then: check the list before re-running with --yes."
+fi
 say "  files to delete:"
 if [ "${#FILES[@]}" -gt 0 ]; then printf '    %s\n' "${FILES[@]}"; else say "    (none)"; fi
 say "  directory to delete: $PREFIX ($PREFIX_SIZE)"

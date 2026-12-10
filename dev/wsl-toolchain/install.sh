@@ -154,7 +154,14 @@ if [ "$IS_WSL" -eq 1 ] && [ -d /mnt/c ]; then
             || die "Not enough free space on Windows C: need about $NEED_GB GB plus 2 GB margin, have $WIN_GB GB."
     fi
 fi
-say "  Kokkos:         $([ "$WITH_KOKKOS" -eq 1 ] && echo "$KOKKOS_TAG -> $PREFIX/kokkos" || echo 'no (--with-kokkos to add)')"
+if [ "$WITH_KOKKOS" -eq 1 ]; then
+    KOKKOS_PLAN="$KOKKOS_TAG -> $PREFIX/kokkos"
+elif [ -f "$PREFIX/kokkos/lib/cmake/Kokkos/KokkosConfig.cmake" ]; then
+    KOKKOS_PLAN="already in $PREFIX/kokkos, kept as it is"
+else
+    KOKKOS_PLAN='no (--with-kokkos to add)'
+fi
+say "  Kokkos:         $KOKKOS_PLAN"
 say "  Prefix:         $PREFIX"
 
 awk -v a="$AVAIL_GB" -v n="$NEED_GB" 'BEGIN{exit !(a >= n + 2)}' \
@@ -247,7 +254,8 @@ run $SUDO apt-get update
 
 step "Install $PKG (this downloads $DOWNLOAD_GB GB)"
 # If apt fails or is interrupted part-way, still record what it put on disk.
-# pkgs.pending covers a kill that skips the trap: the next run records then.
+# pkgs.pending covers a kill that skips the trap: the next run records then,
+# and remove.sh plans from the snapshot while the file is there.
 if [ "$DRY_RUN" -eq 0 ]; then
     $SUDO touch "$STATE/pkgs.pending"
     trap record_pkgs EXIT
