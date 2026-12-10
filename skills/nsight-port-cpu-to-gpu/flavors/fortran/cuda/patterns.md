@@ -46,18 +46,24 @@ lists them as GPU-only sources
 ## The generic
 
 `{function}_cuda` resolves on the `device` attribute of its actual
-arguments. Measured with `nvfortran` 25.7, a caller compiled with
+arguments, as each is **declared in the scope that makes the call**.
+Measured with `nvfortran` 25.7, a caller compiled with
 `-cuda -gpu=cc120,mem:<mode>`:
 
-| Actual array arguments | `mem:separate` | `mem:managed` |
+| Actual array arguments, as declared where `{function}_cuda` is called | `mem:separate` | `mem:managed` |
 |---|---|---|
 | `device` arrays | `{function}_cuda_device` | `{function}_cuda_device` |
-| allocatable host arrays (and allocatable components) | `{function}_cuda_host`: copies | `{function}_cuda_device`: no copy |
-| automatic, fixed-size, module, `save`d or pointer arrays | `{function}_cuda_host`: copies | `{function}_cuda_host`: copies |
+| allocatable arrays (local, module, an `allocatable` dummy, or an allocatable component) | `{function}_cuda_host`: copies | `{function}_cuda_device`: no copy |
+| a non-allocatable dummy (`x(:)`, `x(n)`) of the calling procedure, even when its actual further up is allocatable | `{function}_cuda_host`: copies | `{function}_cuda_host`: copies |
+| automatic, fixed-size, `save`d or pointer arrays | `{function}_cuda_host`: copies | `{function}_cuda_host`: copies |
 
 The same `.cuf` therefore serves both memory modes, the standalone
 test and a caller that keeps its data on the device; the call never
-names a specific.
+names a specific. The pass-through row was measured with `main`
+allocating `u` and calling `sub(u)`, which calls `{function}_cuda(x)`:
+with `real(dp), intent(inout) :: x(:)` or `x(n)` in `sub`, 2 copies per
+call in `managed`; with `real(dp), allocatable, intent(inout) :: x(:)`,
+0 copies.
 
 ## Kernel rules
 
@@ -163,9 +169,12 @@ contains
 end module scale2_cuda_mod
 ```
 
-A neighbour stencil on a periodic domain, zero-based, with the
-wrap-around index written in place with `modulo` (or from a device
-utility, Phase 3):
+A neighbour stencil on a periodic domain, zero-based, whose original
+loop computes the wrap-around index with the intrinsic `modulo`. An
+intrinsic stays as written in the kernel; a project procedure the loop
+calls (the advection fixture's `periodic_index`) is a device utility
+from the plan's `device_utilities` instead, called by its `_device`
+name ([Body rules](#body-rules)):
 
 ```fortran
 module upwind_cuda_mod
@@ -260,9 +269,12 @@ end module stats_cuda_mod
 
 Set the start value before the loop, as the original does. The GPU sums
 in another order than the CPU loop, so a sum may differ from the CPU in
-the last bits. Each such loop is one launch and one copy of the result
-to the host, which the counts of Phase 4d include. Call `check_launch`
-after it like after any launch.
+the last bits. Each such loop, whatever the number of scalars it
+reduces, is one launch and two `cudaMemcpy` calls, in both memory modes
+(measured, `nvfortran` 25.7: one loop 1 launch and 2 copies, two loops
+2 launches and 4 copies, on top of the procedure's own launches and
+copies). The counts of Phase 4d and 4e include them. Call
+`check_launch` after it like after any launch.
 
 ### Per-iteration scratch
 
@@ -343,53 +355,58 @@ call that is not a device procedure becomes one in Phase 3.
 
 `config.json:memory_mode` is `separate` or `managed` (`unified`: see
 [Memory modes](build-integration.md#memory-modes)). The translated code
-is the same in both; what moves is decided by the storage of each array
-the caller passes ([The generic](#the-generic)). Measured with
-`nvfortran` 25.7, one call of a translated procedure with two array
-arguments, transfers counted as `cudaMemcpy` calls by
-`nsys profile --trace=cuda`:
+is the same in both; what moves is decided by each actual array
+argument as it is declared at the call of `{function}_cuda`
+([The generic](#the-generic)), and, in `managed`, by where its memory
+was allocated. Measured with `nvfortran` 25.7, one call of a
+translated procedure with two array arguments, transfers counted as
+`cudaMemcpy` calls by `nsys profile --trace=cuda`:
 
-| Array the caller passes | `separate` | `managed` |
+| Actual argument at the call (kind in the `allocations:` line) | `separate` | `managed` |
 |---|---|---|
-| allocatable, allocated in a project source | host specific: 2 copies, correct | device specific: 0 copies, correct |
-| allocatable component (`h%a`) | host specific: 2 copies, correct | device specific: 0 copies, correct |
-| automatic array | host specific: 2 copies, correct | host specific: 2 copies, correct |
-| fixed-size local, `save`d local or module array | host specific: 2 copies, correct | host specific: 2 copies, correct |
-| pointer array | host specific: 2 copies, correct | host specific: 2 copies, correct |
-| allocatable allocated in a unit compiled without `-cuda -gpu=mem:managed` (a library, a file outside the build's flags) | host specific: 2 copies, correct | device specific on memory that is not managed: `CUDA kernel failed: ...: an illegal memory access was encountered` (stops in `managed`) |
+| allocatable in the calling scope: local, module, or an `allocatable` dummy (`allocatable`) | host specific: 2 copies, correct | device specific: 0 copies, correct |
+| allocatable component (`h%a`) (`component`) | host specific: 2 copies, correct | device specific: 0 copies, correct |
+| non-allocatable dummy of the calling procedure (`x(:)`, `x(n)`), whatever its actual further up (`passthrough`) | host specific: 2 copies, correct | host specific: 2 copies, correct |
+| automatic array (`automatic`) | host specific: 2 copies, correct | host specific: 2 copies, correct |
+| fixed-size local or module array (`fixed`), `save`d local (`save`) | host specific: 2 copies, correct | host specific: 2 copies, correct |
+| pointer array (`pointer`) | host specific: 2 copies, correct | host specific: 2 copies, correct |
+| allocatable whose `allocate` runs in a unit compiled without `-cuda -gpu=mem:managed`: a library, a file outside the build's flags (`external`) | host specific: 2 copies, correct | device specific on memory that is not managed: `CUDA kernel failed: ...: an illegal memory access was encountered` |
 | a `device` array (the caller keeps its data on the device) | device specific: 0 copies | device specific: 0 copies |
 
 So in `managed` mode every array a translated procedure receives must
-be allocatable, allocated in a project source (which the GPU build
-compiles with `-cuda -gpu=...,mem:managed`); any other storage is
-copied on every call. The pack never writes the `managed` attribute:
+be allocatable where `{function}_cuda` is called and allocated in a
+project source (which the GPU build compiles with
+`-cuda -gpu=...,mem:managed`); any other storage is copied on every
+call. The pack never writes the `managed` attribute:
 `-gpu=mem:managed` already places every allocatable of the GPU build in
 managed memory, and the attribute would stop the CPU build, whose
 compiler does not know it.
 
-**Find every array before Phase 4c.** For each array that reaches the
-translated procedure's loops from outside it (a dummy argument, a
-module variable), follow it back through every call site of the
-original (and through the test) to the statement that declares or
-allocates its storage, and append one line per procedure to
-`progress.json:notes`:
+**The `allocations:` line.** For each array that reaches the
+translated procedure's loops from outside it (a dummy argument, or a
+module variable taken as an extra dummy: see
+[translation.md](translation.md#phase-4b-scaffold-test-harness),
+Phase 4b step 1), look at every call of the original `{function}` in
+the project and in the test: the actual argument there, as declared in
+that calling scope, gives the kind in the table's first column; for
+`allocatable` and `component`, also follow it back to its `allocate`
+to rule out `external`. Append one line per procedure to
+`progress.json:notes`, one entry per array and call:
 
 ```text
-allocations: {file}:{function}: <dummy or module variable>=<allocatable|component|automatic|fixed|module|save|pointer|external> <file:line>[, ...]
+allocations: {file}:{function}: <dummy>=<allocatable|component|passthrough|automatic|fixed|save|pointer|external> <file:line of the call>[, ...]
 ```
 
-`allocatable` and `component` are allocatable storage allocated in a
-project source; `external` is storage a library allocates. In `managed`
-mode an `external` entry stops the translation (it goes to the user),
-and any entry other than `allocatable` or `component` goes back to
-planning as a Phase 2 refactor task that makes the storage allocatable
-(see [refactoring.md](refactoring.md)). In `separate` mode every entry
-is accepted. Phase 4d's transfer count then confirms the line.
+What each entry does (one rule, used by Phase 4b step 4):
 
-A module variable the loops read directly (not passed as an argument)
-cannot be reached from a kernel: the translated procedure takes it as
-an extra dummy argument of `{function}_cuda`, placed after the
-original's arguments, and the call site passes it.
+| Kind | `separate` | `managed` |
+|---|---|---|
+| `allocatable`, `component` | go on | go on |
+| `passthrough` | go on | back to planning: a Phase 2 refactor task that declares the calling procedure's dummy `allocatable` (every actual passed to it must then be allocatable). Measured: with that change, 0 copies per call |
+| `automatic`, `fixed`, `save`, `pointer` | go on | back to planning: a Phase 2 refactor task that makes the storage allocatable ([refactoring.md](refactoring.md)) |
+| `external` | go on | stop and tell the user: the library's allocation is not managed |
+
+Phase 4d's transfer count then confirms the line.
 
 **What an array assignment costs.** Between host and `device` arrays
 (`x_d = x`, `x = x_d`) it is one `cudaMemcpy`, synchronous: the host
@@ -424,10 +441,13 @@ that). The round's Phase 5 timing gives the cost on the user's machine;
 for scale only, see the measurements in
 [build-integration.md](build-integration.md#memory-modes). On `No`,
 skip the steps below, write the deferral line (see Rules) with the
-reason `managed memory without concurrent access`, and tell the user at
-the continue gate, with the round's Phase 5 timing, that every launch
-carries a fixed cost on this platform and that `separate` removes it
-([Changing the memory mode](build-integration.md#changing-the-memory-mode)).
+reason `managed memory without concurrent access`, and tell the user
+that every launch carries a fixed cost on this platform and that
+`separate` removes it
+([Changing the memory mode](build-integration.md#changing-the-memory-mode)):
+during a round, at the round's continue gate, with the round's Phase 5
+timing; after a switch of a finished port by "Changing the memory
+mode", in the report of its step 8, with the timed performance run.
 
 On `No` the loop also stays as the plain swap because moving its host
 statements to the device does not work there: the advection caller with
@@ -454,8 +474,9 @@ them, which selects the device specific: no copy per call.
    whole-array assignment such as `u = u_new` becomes an element copy
    over the array's bounds.
 3. **Give the caller the device copies**, under `#ifdef USE_CUDA`: one
-   `real(<kind>), device, allocatable :: <array>_d(<rank>)` per array the
-   loop's GPU code touches, declared with the caller's other
+   `real(<kind>), device, allocatable :: <array>_d(:)` per array the
+   loop's GPU code touches (one `:` per dimension of the host array:
+   `(:,:)` for a 2-D array, `(:,:,:)` for 3-D), declared with the caller's other
    declarations; before the loop, `allocate` each with the host array's
    bounds and copy in (`u_d = u`) every array the loop reads before
    writing; after the loop, copy out (`u = u_d`) every array the host
@@ -506,7 +527,9 @@ Rules:
 - Inside the loop the host copies are stale until the copy out after
   the loop (or a step 4 bracket).
 - Check the result with the transfer count of Phase 4e: in `separate`
-  it no longer grows with the iteration count (the table there); in
+  it is the table's `D + M × 2R` row, read on a run whose `M × C`
+  exceeds `D` (a port that still copies on every call prints
+  `M × (C + 2R)` there); in
   `managed` it counts only the whole-array assignments the loop still
   runs on the host (the table's `managed` row).
 - **Deferral.** When the platform check or step 4 leaves the loop as
@@ -527,10 +550,16 @@ The GPU path compiles every project Fortran source with `-cuda`. Before
 wiring the build, from the source root:
 
 ```bash
-grep -rliE --exclude-dir=.git --exclude-dir=.nsight-ai-port --include='*.[fF]*' --include='*.[cC][uU][fF]' 'attributes *\( *(global|device|host)|!\$cuf|[^a-z_]device *,|, *device *::' . | head
+grep -rliE --exclude-dir=.git --exclude-dir=.nsight-ai-port --include='*.[fF]*' --include='*.[cC][uU][fF]' \
+  -e 'attributes *\( *(global|device|host)' -e '!\$cuf' \
+  -e '^[[:space:]]*(real|integer|logical|complex|character|type)[^:!]*, *device *(,[^:]*)?::' .
 ```
 
-No output: nothing to do. Any output: stop before editing the build,
+It lists every file with a kernel or device procedure, a `!$cuf`
+directive, or a declaration with the `device` attribute
+(`real(dp), device, allocatable :: a(:)`); a variable named `device`
+(`integer :: device, n`) is not a match. No output: nothing to do. Any
+output: stop before editing the build,
 show the files to the user and record them in `build_notes.txt`
 (`HOST_CUDA_FORTRAN:`). A project that already holds CUDA Fortran is
 built by `nvfortran` already; its own kernels and the port's must not

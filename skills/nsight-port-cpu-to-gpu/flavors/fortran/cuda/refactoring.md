@@ -14,13 +14,15 @@ in the `{parent}/cuda/` files.
 ## Storage for `managed` mode
 
 In `managed` mode a translated procedure receives an array without a
-copy only when the caller passes an allocatable array (or an
-allocatable component) allocated in a project source (see
+copy only when the actual argument is allocatable where
+`{function}_cuda` is called (or an allocatable component), and its
+`allocate` runs in a project source (see
 [Data](patterns.md#data-what-each-kind-of-array-does)). A Phase 2 task
-moves storage there when the `allocations:` line found it elsewhere:
+changes the code when the `allocations:` line found another kind:
 
 | Found | Refactor |
 |---|---|
+| `passthrough`: the caller passes its own non-allocatable dummy (`x(:)`, `x(n)`) | declare that dummy `allocatable` (with its intent unchanged); every actual passed to it, further up, must then be allocatable too, which the same task checks with the `allocations:` method. Measured (`nvfortran` 25.7, managed, one intermediate procedure): 2 copies per call before, 0 after |
 | a fixed-size, automatic or `save`d local array passed to the target | an allocatable array of the same bounds, allocated where the local was declared |
 | a module array of fixed size or a `common` block | an allocatable module array (or one owned by the caller), allocated once at start-up, keeping its name and bounds |
 | a pointer array | an allocatable array, where nothing points into it; otherwise the user decides (it is copied on every call) |
@@ -36,7 +38,11 @@ A kernel takes arrays and scalars, never a derived type. When the
 target's dummy arguments include a derived type, `{function}_cuda`
 takes, in its place, the components the loops use: each array
 component as an array dummy, each scalar component as a scalar dummy,
-in the order the loops first use them. The call site passes the
+in the order the loops first use them. In this pack that is the rule
+for every derived-type dummy, not only for one that cannot be
+flattened inside: the generic chooses its specific from the array
+actual arguments, so they must be arrays at the call (Phase 4b step 1
+of [translation.md](translation.md) fixes the interface). The call site passes the
 components; an allocatable component is passed without a copy in
 `managed` mode (measured). Only the translated procedure's interface
 changes; the original keeps its own. The call-site dispatch, under

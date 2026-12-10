@@ -315,6 +315,17 @@ clean:
   (Phase 3, or 4a)? Leave `CUDA_SRCS`, `TESTS` and `CUDA_TESTS` empty
   and write none of the link rules and dependency lines for files that
   do not exist yet. Device-utils Step 5 and Phase 4b step 6 add them.
+- The **GPU dependency block** is the `ifeq ($(USE_CUDA),1)` ...
+  `endif` block right after the dependency lines under the
+  `# Module dependencies` comment, before
+  `# The project's own run and clean targets` (in the shape above, the
+  block that makes the test object depend on
+  `compute_kernel_cuda.o`). Every GPU-only link rule and dependency line
+  goes there. When the build was wired with nothing translated, the
+  block is not there yet: the first rule that needs it writes it, at
+  that place. It sits below the `OBJDIR` and `BINDIR` lines, which a
+  rule's target and prerequisites need; the first `ifeq ($(USE_CUDA),1)`
+  block, the one that sets `FC` and `FFLAGS`, sits above them.
 - Write the dependency lines from the sources: list each file's `use`
   statements, `grep -niE '^[[:space:]]*use[[:space:]]*(,[^:]*::)?[[:space:]]*[a-z]' <file>`,
   and find the file that defines each project module,
@@ -348,11 +359,15 @@ For each new `{function}` (Phase 4b), and each new device-utils test
    and add its link rule, copying the one above with the test's own
    object path. A device-utils test: append `$(BINDIR)/test_device_utils`
    (or `test_device_utils_{parent_id}`) to `CUDA_TESTS` and add its
-   link rule inside an `ifeq ($(USE_CUDA),1)` block, without
-   `$(HARNESS_OBJ)`.
+   link rule, without `$(HARNESS_OBJ)`, inside the **GPU dependency
+   block** (measured: placed in the block that sets `FC` and `FFLAGS`,
+   where `$(BINDIR)` and `$(OBJDIR)` are still empty, its target became
+   `/test_device_utils` and the GPU build stopped with
+   `No rule to make target '/cuda/test/test_device_utils/test_device_utils.o'`).
 3. Add the dependency lines: a procedure's test object on the
    original's object and on `$(HARNESS_OBJ)`; on the GPU path (inside
-   `ifeq ($(USE_CUDA),1)`), the test object on the translated object,
+   the **GPU dependency block**), the test object on the translated
+   object,
    and the translated object on the object of every project module it
    `use`s: the device-utils modules, the NVTX wrapper module
    (`nvtx_markers.f90`), and the modules holding the kinds, types and
@@ -361,15 +376,16 @@ For each new `{function}` (Phase 4b), and each new device-utils test
    module holding the host versions. The `use` grep under
    [Make Patterns](#make-patterns) lists them.
 4. Phase 4e: the object of the file holding the call site depends on
-   the translated object, inside `ifeq ($(USE_CUDA),1)`.
+   the translated object, inside the **GPU dependency block**.
 5. Confirm the original's source is in `SRCS`: the test links it as the
    reference.
 
-CMake: add the translated source to the `if(USE_CUDA)` block's
-`target_sources` call, and the test's `add_executable` /
-`target_link_libraries` lines (see [CMake Patterns](#cmake-patterns));
-a device-utils test goes inside that `if(USE_CUDA)` block. CMake orders
-module builds itself.
+CMake: add the translated source to the `set(CUDA_SRCS ...)` line of
+the `if(USE_CUDA)` block that sets `CUDA_SRCS` (the second fence of
+[CMake Patterns](#cmake-patterns), after the targets), and the test's
+`add_executable` / `target_link_libraries` lines next to the other
+tests; a device-utils test goes inside that same `if(USE_CUDA)` block.
+CMake orders module builds itself.
 
 The test binary lands at `$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}`
 on the GPU path and `$NSIGHT_AI_PORT_BUILD_DIR/cpu/test_{function}` on
@@ -453,7 +469,8 @@ endif()
 - A project with C sources names C in `project(... Fortran C)`; C keeps
   the project's compiler on both configurations and gets none of the
   GPU flags (the generator expression limits them to Fortran).
-- A device-utils test: inside the `if(USE_CUDA)` block,
+- A device-utils test: inside the `if(USE_CUDA)` block that sets
+  `CUDA_SRCS`,
   `set_source_files_properties(<its .cuf> PROPERTIES LANGUAGE Fortran)`,
   `add_executable(test_device_utils <its .cuf>)` and
   `target_link_libraries(test_device_utils PRIVATE solver_lib)`. Its
@@ -578,14 +595,15 @@ it from `config.json`) must equal `config.json:memory_mode`.
 | `memory_mode` | `-gpu=` | Code (see [patterns.md](patterns.md)) | Verified (HPC SDK 25.7, WSL 2) |
 |---------------|---------|-----------------------|----------|
 | `separate` | `ccNN,mem:separate` | the `.cuf` files; a caller loop keeps `device` copies | yes |
-| `managed` | `ccNN,mem:managed` | the same `.cuf` files; arrays passed are allocatable | yes |
+| `managed` | `ccNN,mem:managed` | the same `.cuf` files; arrays passed are allocatable where `{function}_cuda` is called | yes |
 | `unified` | `ccNN,mem:unified` | the same `.cuf` files (`nvfortran -help -gpu` accepts `mem:unified` with `-cuda`) | no: on WSL 2 the binary builds, then stops at start-up |
 
 - `separate`: every call with host arrays copies them in and out in the
   host specific; a caller that keeps its data on the device copies once
   before its loop and once after.
-- `managed`: allocatable arrays allocated in units the GPU build
-  compiles reach the kernels without a copy; other storage is copied
+- `managed`: an array that is allocatable where `{function}_cuda` is
+  called, allocated in a unit the GPU build compiles, reaches the
+  kernels without a copy; any other actual argument is copied
   ([Data](patterns.md#data-what-each-kind-of-array-does)).
 - `unified` needs HMM or a coherent platform (Grace Hopper). Where the
   platform lacks it, every `-gpu=mem:unified` binary stops at start-up
@@ -628,9 +646,11 @@ To move a port, under way or finished, between `separate` and
      Then apply the `managed` rule.
    - `managed` → `separate`: remove the `residency-deferred:` line the
      platform check wrote; apply the `separate` rule.
-   - Every allocations line (`progress.json:notes`) with an entry other
-     than `allocatable` or `component` stops a move to `managed`: that
-     storage goes back to planning first.
+   - A move to `managed`: act first on every entry of the
+     `allocations:` lines (`progress.json:notes`) as the second table of
+     [Data](patterns.md#data-what-each-kind-of-array-does) says for
+     `managed`; an entry that goes back to planning or to the user
+     stops the move until it is resolved.
 5. Build the GPU tree and confirm that every object was rebuilt for the
    new mode. Make: before the build, from the source root,
    ```bash
@@ -661,6 +681,11 @@ To move a port, under way or finished, between `separate` and
    `memory-mode: <new>: <problem id>: performance run <seconds> s` to
    `progress.json:notes`, and report it to the user. Profiling the new
    mode is a new run of the skill, which only the user starts.
+9. Commit the port state step 8 changed, by path:
+   `git add -- .nsight-ai-port` and
+   `git commit -m "memory mode: <new>: record"`. `last_working_commit`
+   keeps step 7's SHA (this commit changes the port state only), and
+   `git status --short` is then empty, as before the change.
 
 ## Compute Sanitizer
 

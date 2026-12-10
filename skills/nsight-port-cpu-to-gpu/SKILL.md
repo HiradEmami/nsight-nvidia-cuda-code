@@ -464,7 +464,10 @@ On resume (`progress.json:status == "in_progress"`): read `config.json`
 and continue — do not re-interview. If the
 port already **completed**, the setup guide's "Start-of-Run
 Reconciliation" gate governs what happens next (add problem[s],
-start over, or inspect).
+start over, or inspect). A request to switch the memory mode of a
+port, under way or completed, takes neither route: it follows "A
+request to change the memory mode" in the same guide, which sends it
+to the pack's `flavors/{to_lang}/{framework}/build-integration.md`.
 
 **Schema-version check on resume.** There is **one** version number for
 the whole skill. It appears in this file's frontmatter (`metadata.version`) and in

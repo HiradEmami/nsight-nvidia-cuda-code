@@ -517,6 +517,11 @@ another, with the user's approval:
    `memory-mode: <new>: <problem id>: performance run <seconds> s` to
    `progress.json:notes`, and report it to the user. Profiling the new
    mode is a new run of the skill, which only the user starts.
+9. Commit the port state step 8 changed, by path:
+   `git add -- .nsight-ai-port` and
+   `git commit -m "memory mode: <new>: record"`. `last_working_commit`
+   keeps step 7's SHA (this commit changes the port state only), and
+   `git status --short` is then empty, as before the change.
 
 ## Compute Sanitizer attribution
 

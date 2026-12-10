@@ -190,6 +190,14 @@ Confirms the code compiles and the test passes.
 
 **When:** After numerical verification (Phase 4d).
 
+Use the sanitizer command of the flavor pack's Phase 4d
+(`flavors/{to_lang}/{framework}/translation.md`), as written there: it
+names the test binary's path in that pack's build layout and the
+options and environment variables its compiler's runtime needs (some
+runtimes keep a memory pool that hides an overrun from the sanitizer).
+Only when the pack's Phase 4d gives no sanitizer command, use this
+fallback, from the directory that holds the test binary:
+
 ```bash
 source .nsight-ai-port/env.sh && \
   USE_{FRAMEWORK}=1 bash .nsight-ai-port/build_correctness.sh
@@ -228,6 +236,8 @@ Step 4: GPU Run
 Step 5: Standalone Test (sanitized)
   source .nsight-ai-port/env.sh && \
     USE_{FRAMEWORK}=1 bash .nsight-ai-port/build_correctness.sh
+  # then the sanitizer command of the pack's Phase 4d; the fallback
+  # below only when the pack gives none (see the section above):
   compute-sanitizer ./test_{function}
 ```
 

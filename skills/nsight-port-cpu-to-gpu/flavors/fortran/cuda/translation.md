@@ -167,24 +167,40 @@ otherwise the test compares the GPU against itself.
 
 ### Steps
 
-1. **Read the procedure.** Its interface, the modules it `use`s, its
-   input and output arrays with their bounds and kinds, and any module
-   variables it reads or writes.
+1. **Read the procedure and fix the interface of `{function}_cuda`.**
+   Read its interface, the modules it `use`s, its input and output
+   arrays with their bounds and kinds, and any module variables it
+   reads or writes. Then decide the dummy arguments of both specifics,
+   once; the placeholder (step 5), the test (Phase 4d) and the call
+   site (Phase 4e) all use this list:
+   - the original's dummy arguments, in order, with the same types,
+     kinds, intents and bounds (the device specific adds `device` to
+     every array dummy), so the call-site swap cannot reorder or drop
+     an argument;
+   - except a derived-type dummy: in its place, the components the
+     loops use, array components as array dummies and scalar
+     components as scalar dummies, in the order the loops first use
+     them;
+   - plus each module variable the loops read or write: an extra dummy
+     after the original's dummies, which the call site passes.
 
-2. **Record where each array lives**: the `allocations:` line of
-   [Data: what each kind of array does](patterns.md#data-what-each-kind-of-array-does),
-   for every array the procedure's loops touch that reaches them from
-   outside the procedure (dummy arguments, module variables). An entry
-   the table marks "stops in `managed`" stops here when
-   `config.json:memory_mode` is `managed`, and goes back to planning.
+   Why the two exceptions: the generic chooses a specific by the
+   `device` attribute of its array actual arguments
+   ([The generic](patterns.md#the-generic)), and a kernel takes arrays
+   and scalars. This deviates from the shared
+   [`../refactoring.md`](../refactoring.md) "Decoupled GPU Entry Point
+   (Derived Types)", which
+   keeps the original signature whenever the type can be flattened
+   inside: in this pack every derived-type dummy is flattened at the
+   call site ([refactoring.md](refactoring.md)).
 
-3. **Create the test directory:**
+2. **Create the test directory:**
    ```bash
    # Example: target in src/physics/solver.f90
    mkdir -p src/physics/cuda/test/test_{function}
    ```
 
-4. **Write the test program** in the original language (see
+3. **Write the test program** in the original language (see
    [Test `main` must be in the original language](../../../references/verification-guide.md#test-main-must-be-in-the-original-language)),
    which here is Fortran:
    `src/physics/cuda/test/test_{function}/test_{function}.F90`
@@ -250,12 +266,18 @@ otherwise the test compares the GPU against itself.
    - Must not copy source files — the build compiles the originals
      in-tree.
 
+4. **Record where each array lives**: the `allocations:` line of
+   [Data: what each kind of array does](patterns.md#data-what-each-kind-of-array-does),
+   for every array the procedure's loops touch that reaches them from
+   outside the procedure, at every call of the original in the project
+   and in the test just written. The second table there says, per
+   entry and memory mode, whether to go on, go back to planning or stop
+   and tell the user; act on it now.
+
 5. **Create the placeholder translated file** in the same
    `{parent}/cuda/` as the original: the module with its generic
-   interface and the two host procedures, both taking **the same dummy
-   arguments as the original** (same types, kinds, intents and bounds;
-   the device specific adds `device` to every array dummy), so the
-   call-site swap in Phase 4e cannot reorder or drop an argument:
+   interface and the two host procedures, both taking the dummy
+   arguments step 1 fixed:
    ```fortran
    ! src/physics/cuda/compute_kernel_cuda.cuf  (nvfortran -cpp -cuda)
    module compute_kernel_cuda_mod
@@ -409,10 +431,10 @@ Phase 4d's transfer count confirms it.
 
 ### Derived-type arguments
 
-A kernel takes arrays and scalars only. When the original takes a
-derived type, `{function}_cuda` takes the components the loops use
-instead: follow "Decoupled GPU entry point" in
-[refactoring.md](refactoring.md) before writing the kernels.
+The kernels take the components Phase 4b step 1 put in the interface
+in place of a derived-type dummy; the interface does not change here.
+The call-site form is in [refactoring.md](refactoring.md),
+"Decoupled GPU entry point".
 
 ### Honest execution scope
 
@@ -432,6 +454,10 @@ to `progress.json:notes`:
 loop-coverage: {file}:{function}: kernel <file:line-line>[, ...]; host <file:line-line> (<reason>)[, ...] | host none
 ```
 
+In this format `|` means "or" and is never written: the line ends with
+`host <file:line-line> (<reason>)` entries when a nest stays on the
+host, and with `host none` otherwise, for example
+`loop-coverage: solver.f90:compute_kernel: kernel cuda/compute_kernel_cuda.cuf:12-20; host none`.
 The `<file:line-line>` ranges are lines of the translated file,
 `{parent}/cuda/{function}_cuda.cuf` (the kernel's or the host loop's
 body), never of the original. The execution marker says only that the
@@ -604,35 +630,53 @@ grep -E 'VERIFICATION|TEST|CUDA' "$V"                                           
 timeout 300 nsys profile --trace=cuda --force-overwrite=true -o "$P" \
   "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}" > "$P.log" 2>&1; echo "nsys exit $?"
 nsys stats --report cuda_api_sum --format csv --force-export=true "$P.nsys-rep" > "$P.csv" 2>&1
-awk -F, '$9 ~ /^cu(da)?LaunchKernel/ {n += $3} END {print "launches: " n+0}' "$P.csv"    # calls x launches per call
-awk -F, '$9 ~ /^cu(da)?Memcpy/ {n += $3} END {print "transfers: " n+0}' "$P.csv"        # separate: 1 or more; managed: 0
+awk -F, '$9 ~ /^cu(da)?LaunchKernel/ {n += $3} END {print "launches: " n+0}' "$P.csv"    # N x (K + R)
+awk -F, '$9 ~ /^cu(da)?Memcpy/ {n += $3} END {print "transfers: " n+0}' "$P.csv"        # separate: N x (C + 2R); managed: N x 2R
 ```
+
+Work out the expected counts first, from the test and the translated
+file:
+
+| Symbol | What to count |
+|--------|---------------|
+| `N` | calls of `{function}_cuda` the test makes |
+| `K` | kernel launches (`call ...<<<...>>>`) `{function}_cuda_device` makes per call |
+| `R` | `!$cuf kernel do` loops `{function}_cuda_device` runs per call |
+| `C` | array assignments between a host and a device array (`x_d = x`, `x = x_d`) `{function}_cuda_host` runs per call |
+
+| Count | `separate` | `managed` |
+|-------|------------|-----------|
+| launches | `N × (K + R)` | `N × (K + R)` |
+| transfers | `N × (C + 2R)` | `N × 2R` |
+
+Each `!$cuf kernel do` reduction loop is one launch and two copies in
+both modes (measured: [Reductions](patterns.md#reductions)); in
+`managed` the test's allocatable arrays select the device specific, so
+the host specific's `C` copies do not run.
 
 The first run must print `exit 0`, the marker count `1` (under MPI, see
 below), `VERIFICATION PASSED` for every label, `TEST PASSED` and no
-line starting `CUDA`; the capture `nsys exit 0`, the expected launch
-count, and the transfer count of the mode.
+line starting `CUDA`; the capture `nsys exit 0` and both expected
+counts.
 
-- **Launch count.** The expected count is the number of times the test
-  calls `{function}_cuda`, times the launches per call: one per kernel
-  launch and one per `!$cuf kernel do` loop that
-  `{function}_cuda_device` runs on that call. The test launches nothing
-  else, so the count is the proof that the loops ran on the GPU: a
-  translated procedure whose loops stayed host loops prints the marker,
-  passes the comparison (often with a difference of exactly 0.0) and
-  launches nothing. A lower count means a loop was left on the host or
-  a launch sits on a branch the test never takes: fix the translation
-  before touching the math. A higher count in a `managed` build means a
-  whole-array assignment in the test: write it as a `do` loop.
-- **Transfer count.** `managed`: `0`. Any copy means an array the test
-  or the procedure passes is storage the table in
+- **Launch count.** The test launches nothing but the translated
+  procedure's kernels, so the count is the proof that the loops ran on
+  the GPU: a translated procedure whose loops stayed host loops prints
+  the marker, passes the comparison (often with a difference of
+  exactly 0.0) and launches nothing. A lower count means a loop was
+  left on the host or a launch sits on a branch the test never takes:
+  fix the translation before touching the math. A higher count in a
+  `managed` build means a whole-array assignment in the test: write it
+  as a `do` loop.
+- **Transfer count above the expected one, `managed`:** an actual
+  argument in the test that the table in
   [Data](patterns.md#data-what-each-kind-of-array-does) marks as
-  copied (an automatic, fixed-size, module, `save`d or pointer array),
-  or a whole-array assignment in the test: make the array allocatable
-  (back to planning when it is the original's storage) or the
-  assignment a `do` loop, then run the block again. `separate`: `1` or more, the host
-  specific's copies; their number is checked in Phase 4e, where it
-  matters.
+  selecting the host specific (not allocatable where the test calls
+  `{function}_cuda`), or a whole-array assignment in the test: make the
+  test's array allocatable or the assignment a `do` loop, then run the
+  block again.
+- **Transfer count off, `separate`:** recount `C` from the host
+  specific as written in Phase 4b step 5.
 - **`launches: 0` and `transfers: 0` together, or `nsys exit` not `0`:**
   look at `$P.log`. When it says the report holds no CUDA trace data,
   the capture failed (it happens now and then on WSL 2): run the
@@ -805,8 +849,8 @@ grep -cx 'NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}' run_stdout.txt             
 USE_CUDA=1 timeout 300 nsys profile --trace=cuda --force-overwrite=true -o "$P" \
   bash .nsight-ai-port/run_correctness.sh > "$P.log" 2>&1; echo "nsys exit $?"
 nsys stats --report cuda_api_sum --format csv --force-export=true "$P.nsys-rep" > "$P.csv" 2>&1
-awk -F, '$9 ~ /^cu(da)?LaunchKernel/ {n += $3} END {print "launches: " n+0}' "$P.csv"    # 1 or more
-awk -F, '$9 ~ /^cu(da)?Memcpy/ {n += $3} END {print "transfers: " n+0}' "$P.csv"        # see below
+awk -F, '$9 ~ /^cu(da)?LaunchKernel/ {n += $3} END {print "launches: " n+0}' "$P.csv"    # M x (K + R) or more
+awk -F, '$9 ~ /^cu(da)?Memcpy/ {n += $3} END {print "transfers: " n+0}' "$P.csv"        # see the table below
 
 # 5. Standalone test
 source .nsight-ai-port/env.sh && "$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}"
@@ -817,21 +861,28 @@ already records `sanitizer: not run` for this machine.
 
 Step 4 must print `exit 0` (the run script's gold comparison passed), a
 marker count of `1` (under MPI, the count Phase 4d expects), `nsys exit
-0`, a launch count of `1` or more, and this transfer count:
+0`, a launch count of `M × (K + R)` or more, and the transfer count
+below. `K`, `R` and `C` are Phase 4d's; `M` is the number of times the
+run calls `{function}_cuda` (the loop's iteration count, for a call
+inside a loop); the run's other launches (the caller's `!$cuf kernel
+do` loops, a `managed` build's array assignments) add to the launch
+count.
 
 | Mode and caller | Transfers |
 |-----------------|-----------|
-| `managed` | `0` from the translated procedure; plus one per execution of a whole-array assignment between allocatable arrays (`u = u_new`) anywhere in the program ([Data](patterns.md#data-what-each-kind-of-array-does)) |
-| `separate`, call outside any loop | 1 or more per call (the host specific's copies) |
-| `separate`, call inside a loop, data kept on the device | at most two per device array the caller declares, whatever the iteration count |
-| `separate`, call inside a loop, `residency-deferred:` recorded | 1 or more per iteration |
+| `managed` | `M × 2R + A`: `A` is the number of times the run executes a whole-array assignment between allocatable arrays (`u = u_new` in the loop: once per iteration) anywhere in the program ([Data](patterns.md#data-what-each-kind-of-array-does)) |
+| `separate`, call outside any loop | `M × (C + 2R)` |
+| `separate`, call inside a loop, data kept on the device | `D + M × 2R`: `D` is the number of copies the caller's own code runs (each `x_d = x` and `x = x_d` before and after the loop, plus each bracket of step 4 of [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device) times the iterations that run it). The check tells this apart from copying on every call only when `M × C` is larger than `D`; when it is not, run the problem with more iterations |
+| `separate`, call inside a loop, `residency-deferred:` recorded | `M × (C + 2R)` |
 
 Marker `0`: the GPU path did not execute: `-DUSE_CUDA` did not reach
 the file with the call site, or the run script ran the CPU binary (see
 the verification guide). Marker `1` with launches `0`: the translated
 procedure ran its loops on the host; see the launch-count bullet of
 Phase 4d. A transfer count above its row: an array moves on every
-iteration; [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device)
+call (in `separate` with the data kept on the device, a count of `M ×
+(C + 2R)` means the call still selects the host specific: an actual
+argument is not the caller's `_d` array); [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device)
 says which host statement moves it. Both counts `0`, or `nsys exit` not
 `0`: see the capture bullet of Phase 4d.
 

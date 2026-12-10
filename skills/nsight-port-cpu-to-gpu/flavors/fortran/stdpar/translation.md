@@ -396,6 +396,10 @@ to `progress.json:notes`:
 loop-coverage: {file}:{function}: offloaded <file:line-line>[, ...]; host <file:line-line> (<reason>)[, ...] | host none
 ```
 
+In this format `|` means "or" and is never written: the line ends with
+`host <file:line-line> (<reason>)` entries when a nest stays on the
+host, and with `host none` otherwise, for example
+`loop-coverage: solver.f90:compute_kernel: offloaded stdpar/compute_kernel_stdpar.f90:12-20; host none`.
 The `<file:line-line>` ranges are lines of the translated file,
 `{parent}/stdpar/{function}_stdpar.f90`, never of the original. The
 execution marker says only that the translated body ran; the line

@@ -16,6 +16,21 @@ a *completed* project that the user invokes again (e.g. to port a new
 problem) — is the composable path. Handle it explicitly so a new run
 never clobbers or is confused by the finished one.
 
+### A request to change the memory mode
+
+Before the table's action, in any state with a `config.json`: when the
+user asks to switch the port's memory mode (for example "switch this
+port to managed memory"), that request is the whole run. Read
+`to_lang` and `framework` from `config.json` and follow the section
+"Changing the memory mode" of
+`flavors/{to_lang}/{framework}/build-integration.md`: it says which
+state changes and which runs prove the new mode. No interview,
+reconciliation choice or archive happens, and `progress.json:status`
+stays as it is. When that file has no such section, the pack has no
+procedure for switching a port: tell the user, and offer **(b) Start
+over** below with the new mode, which re-asks Q8 in the full
+interview.
+
 ### Completed project → reconcile
 
 When `status: "completed"`, offer three choices. Under
@@ -552,8 +567,10 @@ Read `supports_memory_mode` in the flavor manifest:
 >    `patterns.md` lists which storage that covers in its language
 >    (data allocated by another compiler never is). CUDA Fortran
 >    rewrites no allocation site either: `-cuda -gpu=mem:managed`
->    makes every allocatable array of the GPU build managed; other
->    storage (fixed-size, automatic, pointer) is copied on each call.
+>    makes every allocatable array of the GPU build managed; an array
+>    that is not allocatable where the translated procedure is called
+>    (fixed-size, automatic, pointer, or a dummy that is not
+>    `allocatable`) is copied on each call.
 > 2. **Explicit** — Discrete GPU memory. You control
 >    data movement explicitly, hoisted to the widest stable
 >    scope (never per-kernel on hot paths). OpenACC: `!$acc
@@ -572,8 +589,7 @@ Read `supports_memory_mode` in the flavor manifest:
 >    unified_shared_memory`. Kokkos: non-owning unmanaged Views
 >    over host pointers. CUDA: pass host pointers directly to
 >    kernels. Standard parallelism (stdpar): `-gpu=mem:unified`.
->    CUDA Fortran: `-cuda -gpu=mem:unified` builds, but the pack has
->    not verified it; offer choice 1 or 2 for that target.
+>    CUDA Fortran: `-cuda -gpu=mem:unified`.
 
 The three modes differ in **who provides coherence**: you
 (`separate`), the CUDA runtime through a managed allocator
@@ -581,6 +597,11 @@ The three modes differ in **who provides coherence**: you
 on the platform; `managed` is portable but obliges you to change
 every allocation that a kernel touches, except in the packs choice 1
 says rewrite no allocation site.
+
+When the manifest's `memory_note` says a mode was not verified, show
+the choice anyway and say so next to it, quoting the `memory_note`; if
+the user picks it, record it like any other choice. A pack whose
+`memory_note` says nothing of the kind changes nothing here.
 
 Map the choice to `memory_mode`:
 - 1 → `"managed"`
@@ -793,7 +814,7 @@ without concurrent managed access. See
 | `memory_mode` | nvfortran flags | Code in GPU files |
 |---------------|-----------------|-------------------|
 | `separate` | `-cpp -cuda -gpu=ccNN,mem:separate` | `attributes(global)` kernels in `.cuf` files; host arrays copied by the translated procedure, or `device` arrays the caller keeps across its loop, unless recorded as `residency-deferred:` (patterns.md) |
-| `managed` | `-cpp -cuda -gpu=ccNN,mem:managed` | The same `.cuf` files; every array passed is allocatable, allocated in a unit the GPU build compiles (patterns.md) |
+| `managed` | `-cpp -cuda -gpu=ccNN,mem:managed` | The same `.cuf` files; every array passed is allocatable where the translated procedure is called, and allocated in a unit the GPU build compiles (patterns.md) |
 | `unified` | `-cpp -cuda -gpu=ccNN,mem:unified` | The same; builds, not verified by the pack (coherent HW required) |
 
 `nvfortran -cuda` compiles every project Fortran source on the GPU path

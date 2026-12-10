@@ -166,8 +166,9 @@ For floating-point utilities, compare with the kernel tolerances
 Add `{parent}/cuda/device_utils.cuf` and the test's `.cuf` as
 [Adding a translated function](build-integration.md#adding-a-translated-function)
 says for device utilities: both are GPU-only, the test goes to
-`CUDA_TESTS` with no harness (CMake: inside the `if(USE_CUDA)` block,
-without `compare_field`). Make: add the dependency lines, the test
+`CUDA_TESTS` with no harness, its link rule in the Makefile's GPU dependency block (CMake: inside
+the `if(USE_CUDA)` block that sets `CUDA_SRCS`, without
+`compare_field`). Make: add the dependency lines, the test
 object on the device-utils object and on the object of the module
 holding the host versions.
 

@@ -42,6 +42,10 @@ The examples below use `P_BUILD_PERFORMANCE`,
 `P_RUN_PERFORMANCE`, and `PROFILE_ROOT` for the resolved paths.
 `PROFILE_ROOT` is `.nsight-ai-port/profiles` in single mode and
 `.nsight-ai-port/profiles/{problem_id}` in sequence mode.
+Every profile command below starts with `mkdir -p` of its output
+directory: `nsys profile -o` does not create a missing directory; it
+writes the report under `/tmp` instead and still exits `0` (measured,
+`nsys` 2025.3).
 
 ## CPU Sampling Prerequisites (Round 0)
 
@@ -93,6 +97,7 @@ After the user fixes the environment, re-run
 cd "$NSIGHT_AI_PORT_SOURCE_DIR"
 source .nsight-ai-port/env.sh
 
+mkdir -p "$PROFILE_ROOT/round_0"
 nsys profile --sample=process-tree \
   -o "$PROFILE_ROOT/round_0/baseline" \
   --force-overwrite=true \
@@ -152,6 +157,7 @@ Use hotspots to choose where to add **`function:`** NVTX tags (see
 ## Post-NVTX and Post-Port Profiles
 
 ```bash
+mkdir -p "$PROFILE_ROOT/round_N"
 nsys profile \
   -o "$PROFILE_ROOT/round_N/instrumented" \
   --force-overwrite=true \
@@ -164,6 +170,7 @@ GPU build (after porting). `USE_{FRAMEWORK}` is the upper-cased
 ```bash
 source .nsight-ai-port/env.sh
 USE_{FRAMEWORK}=1 bash "$P_BUILD_PERFORMANCE"
+mkdir -p "$PROFILE_ROOT/round_N"
 nsys profile \
   -o "$PROFILE_ROOT/round_N/gpu" \
   --force-overwrite=true \
