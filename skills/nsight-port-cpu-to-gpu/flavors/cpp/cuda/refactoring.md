@@ -40,6 +40,13 @@ The `.cu` wrapper handles device memory per `memory_mode` (see
 [patterns.md](patterns.md)). The `compute_interaction_cuda`
 declaration lives in a plain C++ header.
 
+In `separate` mode that header also declares
+`compute_interaction_cuda_device`, with the same parameter list and
+device pointers. When the call above sits inside a loop, Phase 4e
+replaces it on the GPU branch by a call of that entry on device
+buffers the caller keeps across the loop; see
+[Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device).
+
 ## Class-method extraction
 
 The free function's header must stay plain C++ so the Phase 4c

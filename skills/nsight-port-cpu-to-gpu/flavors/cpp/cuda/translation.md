@@ -38,6 +38,7 @@ function `{function}`:
 | Device utilities | `{parent}/cuda/device_utils.cuh` (where the host utility lives) |
 | Error-check macro | `{parent}/cuda/cuda_check.cuh` (shared) |
 | Device util test | `{parent}/cuda/test/test_device_utils/` |
+| Device-buffer helpers | `cuda/device_buffers.hpp` and `cuda/device_buffers.cu` at the source root, one pair per port (Phase 4e, `separate` mode, a call inside a loop) |
 
 Example: `src/physics/solver.cpp` → `src/physics/cuda/…`
 
@@ -276,7 +277,9 @@ original source file.
 ### Execution marker (mandatory)
 
 Open `{function}_cuda` with a one-time marker, so Phase 4d can prove
-the GPU path ran rather than a host fallback. It belongs in the
+the GPU path ran rather than a host fallback. In `separate` mode the
+marker opens `{function}_cuda_device` instead, the entry every path
+runs (below), and `{function}_cuda` prints nothing. It belongs in the
 translated body, never at the call site — see
 [GPU Execution Marker](../../../references/verification-guide.md#gpu-execution-marker)
 for the rank-0 form under MPI.
@@ -298,10 +301,36 @@ memory-mode policy in patterns.md:
 |------|-----------|--------|
 | `managed` | `cudaMallocManaged` (or caller's managed ptr) | none — `cudaDeviceSynchronize` only |
 | `unified` | none (use host ptr) | none |
-| `separate` | `cudaMalloc` device buffers | `cudaMemcpy`, **hoisted** only |
+| `separate` | `cudaMalloc` device buffers: per call in `{function}_cuda`; for a call inside a loop, once in the caller (Phase 4e) | `cudaMemcpy`: per call in `{function}_cuda`; for a call inside a loop, the caller's uploads and downloads around it. `{function}_cuda_device` allocates and copies nothing |
 
 In `managed`/`unified` mode there must be **zero** `cudaMemcpy` /
 `cudaMalloc` calls in the translated kernel.
+
+### Two entries in `separate` mode (mandatory)
+
+In `separate` mode write the wrapper as the two entries of
+[patterns.md](patterns.md#separate--explicit-device-memory), and add
+the second declaration to the header Phase 4b created:
+
+| Entry | Holds |
+|-------|-------|
+| `{function}_cuda_device` (device pointers) | the execution marker, every kernel launch, `CUDA_CHECK(cudaGetLastError())` after each launch, one `CUDA_CHECK(cudaDeviceSynchronize())` after the last |
+| `{function}_cuda` (host pointers) | one `cudaMalloc` and `cudaFree` per array, the copies in, the call of `{function}_cuda_device`, the copies out |
+
+```cpp
+// compute_kernel_cuda.hpp  (plain C++)
+#pragma once
+void compute_kernel_cuda(const double* input, double* output,
+                         int nx, int ny, int nz);
+void compute_kernel_cuda_device(const double* d_input, double* d_output,
+                                int nx, int ny, int nz);
+```
+
+The standalone test (Phase 4d) and a call site outside any loop call
+`{function}_cuda`. A call site inside a loop starts Phase 4e on
+`{function}_cuda` and ends it on `{function}_cuda_device`, with buffers
+the caller keeps on the device. `managed` and `unified` keep the single
+`{function}_cuda`.
 
 ### No `#ifdef` in translated files
 
@@ -320,9 +349,10 @@ original `.cpp`. All CUDA syntax lives in the `.cu` (and `.cuh`).
 
 The translated wrapper should take **flat arguments only**: raw
 pointers + integer extents (and lower bounds if non-zero), not
-device-unsafe host class/container references. The wrapper allocates /
-wraps device memory internally per `memory_mode`; the host call site
-passes `.data()` / raw pointers.
+device-unsafe host class/container references. `{function}_cuda`
+allocates / wraps device memory internally per `memory_mode`; the host
+call site passes `.data()` / raw pointers. In `separate` mode
+`{function}_cuda_device` takes the same list, with device pointers.
 
 ```cpp
 // compute_kernel_cuda.hpp  (plain C++)
@@ -347,7 +377,9 @@ refactor task (Phase 2) before translating (see refactoring.md).
 
 3. **Write the kernel(s) + launch + wrapper** per memory mode, with
    bounds checks and `CUDA_CHECK(cudaGetLastError())` after each
-   launch (see patterns.md).
+   launch (see patterns.md). In `separate` mode the launches go in
+   `{function}_cuda_device`; `{function}_cuda` only allocates, copies
+   and calls it.
 
 4. **Lint** (when `memory_mode` is not `separate`): there must be no
    `cudaMalloc`/`cudaMemcpy` in the translated file:
@@ -563,6 +595,49 @@ At the call site in the original code (not the translated file):
    [never clean unconditionally](../../../references/verification-guide.md#never-clean-unconditionally)
    for the few cases that do warrant a full rebuild.
 
+### Calls inside a loop (required before `phases.integrate`)
+
+If `memory_mode` is `separate` and the call site sits inside a loop:
+
+1. Finish the plain call-site swap first, with `{function}_cuda` in
+   the loop: the dual-path verification and the commit below. Of the
+   `progress.json` update, write only `last_working_commit` now (that
+   commit passed the dual-path verification); the function's
+   `phases.integrate`, `status`, `commit_hash` and its
+   `translated_functions` entry wait for step 4. This commit is the one
+   place where `{function}_cuda` stands inside a loop with no
+   `residency-deferred:` line.
+2. Apply [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device)
+   to that loop: write `cuda/device_buffers.hpp` and
+   `cuda/device_buffers.cu` if the port has none yet, add them to the
+   build ([build-integration.md](build-integration.md#device-buffer-helpers)),
+   and change the caller.
+3. Unless that rule deferred the loop:
+   - run the dual-path verification again;
+   - run the [residency check](#residency-check), and append its two
+     counts and their expected values to `progress.json:notes` as one
+     line, with the translated function's original file and name:
+     `residency: src/physics/solver.cpp:compute_kernel: launches 512 (expected 512), transfers 3 (expected 3)`;
+   - run the [sanitizer on the loop](#sanitizer-run-of-the-loop);
+   - commit the caller, the helpers, the build file and the port state:
+     ```bash
+     git add -- src/main.cpp cuda/device_buffers.hpp cuda/device_buffers.cu Makefile .nsight-ai-port
+     git commit -m "integrate: keep compute_kernel's data on the device"
+     ```
+     naming the caller's file in place of `src/main.cpp`, the
+     project's build file in place of `Makefile`, and in a C project
+     `cuda/device_buffers.h` in place of the `.hpp`.
+
+   Deferred: commit the `residency-deferred:` line with
+   `git add -- .nsight-ai-port` and
+   `git commit -m "integrate: defer compute_kernel's loop statements"`.
+4. Then the `progress.json` update below, with this commit's SHA.
+
+A call site outside any loop skips this section. So does every call
+site in `managed` or `unified` mode, and a cross-language port: there
+the call of `{function}_cuda` is in the transition's dispatcher, which
+holds no loop.
+
 ### Dual-path verification
 
 All steps must pass:
@@ -591,11 +666,152 @@ compute_kernel`. If missing, the GPU path did not execute —
 investigate (see verification guide; for CUDA the usual causes are
 `-DUSE_CUDA` not reaching the file, or the `.cu` not linked).
 
+### Residency check
+
+Run it when a loop keeps its data on the device (step 3 of
+[Calls inside a loop](#calls-inside-a-loop-required-before-phasesintegrate)).
+It captures the GPU correctness run under Nsight Systems with CUDA API
+tracing, which records every kernel launch and every `cudaMemcpy` the
+program asks the CUDA runtime for, and counts both. From the source
+root:
+
+```bash
+source .nsight-ai-port/env.sh
+VERIFY_TIMEOUT=$(sed -nE 's/.*"verify_timeout": *([0-9]+).*/\1/p' .nsight-ai-port/config.json)
+VERIFY_TIMEOUT=${VERIFY_TIMEOUT:-600}                                              # seconds
+P="$NSIGHT_AI_PORT_BUILD_DIR/gpu/proof_run"
+USE_CUDA=1 timeout "$VERIFY_TIMEOUT" nsys profile --trace=cuda --force-overwrite=true -o "$P" \
+  bash .nsight-ai-port/run_correctness.sh > "$P.log" 2>&1; echo "nsys exit $?"
+nsys stats --report cuda_api_sum --format csv --force-export=true "$P.nsys-rep" > "$P.csv" 2>&1
+awk -F, '$9 ~ /^cu(da)?LaunchKernel/ {n += $3} END {print "launches: " n+0}' "$P.csv"    # M x (K + X)
+awk -F, '$9 ~ /^cu(da)?Memcpy/ {n += $3} END {print "transfers: " n+0}' "$P.csv"        # D + M x R
+```
+
+Work out the expected counts first, from the caller and the translated
+file:
+
+| Symbol | What to count |
+|--------|---------------|
+| `M` | calls of the translated function the run makes (the loop's iteration count) |
+| `K` | kernel launches (`<<<...>>>`) `{function}_cuda_device` runs per call |
+| `X` | `nsight_ai_port_device_copy` calls one iteration of the loop runs |
+| `C` | `cudaMemcpy` lines `{function}_cuda` runs per call ([patterns.md](patterns.md#separate--explicit-device-memory)) |
+| `R` | scalar results `{function}_cuda_device` copies to the host per call ([Reductions](patterns.md#reductions)); `0` for a function without a reduction |
+| `D` | uploads and downloads the caller runs: each one before or after the loop once, each one of a step 4 bracket once per iteration that runs it |
+
+| Loop | launches | transfers |
+|------|----------|-----------|
+| keeps its data on the device | `M × (K + X)` | `D + M × R` |
+| still calls `{function}_cuda` | `M × K` | `M × (C + R)` |
+
+The capture must print `nsys exit 0` and the first row's two counts,
+both exact; only a `thrust::reduce` in `{function}_cuda_device` adds
+launches of its own to the first (1 or 2 per call, measured). The
+transfer count does not depend on `M` when `R` is `0`. Measured on the
+advection program (`K = 1`, `X = 1`, `C = 2`, `R = 0`, `D = 3`: one
+upload, two downloads): `launches: 512` and `transfers: 3` for 256
+steps, and the same 3 transfers for 32768 steps; with
+`advection_kernel_cuda` still in the loop, `launches: 256` and
+`transfers: 512`.
+
+- **Transfers `M × (C + R)`, or that many above the expected count:**
+  the loop still calls `{function}_cuda`. Call
+  `{function}_cuda_device` with the caller's `d_` pointers.
+- **Transfers above the expected count by a multiple of the iterations
+  a statement runs:** a step 4 bracket is missing from `D`, or runs on
+  more iterations than counted. Recount `D`; a bracket that runs on
+  every iteration is a deferral
+  ([patterns.md](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device)).
+- **Launches `M × K` with the expected transfers:** a step 2 copy is
+  still a host statement on the GPU branch, working on stale host
+  arrays (measured: `launches: 256`, `transfers: 3`, and a wrong
+  result). Replace it by its row of step 2.
+- **`nsys exit 124`:** `timeout` stopped the capture after
+  `verify_timeout` seconds (`config.json`, default 600); the counts
+  are not valid. Raise `verify_timeout` and capture again.
+- **`launches: 0` and `transfers: 0`:** `$P.csv` then says `does not
+  contain CUDA trace data`. Either the capture lost the trace
+  (measured under WSL 2: 1 capture of about 30, of a program that did
+  run on the GPU) or the run script started the CPU binary (measured
+  on a capture of the CPU build). Capture again. If both counts are
+  `0` a second time, the GPU path did not run: see the marker check of
+  the dual-path verification.
+
+The count tells a loop that keeps its data on the device from one that
+copies on every call only when `M × C` is larger than `D`. When it is
+not (a correctness run of very few iterations), capture the active
+problem's performance run instead; `M` is then that run's iteration
+count. With the active problem's own script names
+(`config.json:problems[]`) in place of the two below:
+
+```bash
+source .nsight-ai-port/env.sh && \
+  USE_CUDA=1 bash .nsight-ai-port/build_performance.sh
+source .nsight-ai-port/env.sh
+VERIFY_TIMEOUT=$(sed -nE 's/.*"verify_timeout": *([0-9]+).*/\1/p' .nsight-ai-port/config.json)
+VERIFY_TIMEOUT=${VERIFY_TIMEOUT:-600}                                              # seconds
+P="$NSIGHT_AI_PORT_BUILD_DIR/gpu/proof_perf"
+USE_CUDA=1 timeout "$VERIFY_TIMEOUT" nsys profile --trace=cuda --force-overwrite=true -o "$P" \
+  bash .nsight-ai-port/run_performance.sh > "$P.log" 2>&1; echo "nsys exit $?"
+nsys stats --report cuda_api_sum --format csv --force-export=true "$P.nsys-rep" > "$P.csv" 2>&1
+awk -F, '$9 ~ /^cu(da)?Memcpy/ {n += $3} END {print "transfers: " n+0}' "$P.csv"        # D + M x R
+```
+
+### Sanitizer run of the loop
+
+Run it after the residency check (step 3 of
+[Calls inside a loop](#calls-inside-a-loop-required-before-phasesintegrate)),
+unless `progress.json:notes` already records `sanitizer: not run`. The
+standalone test calls `{function}_cuda` and links no device-buffer
+helper (measured with `nm`: none of the five functions in the test
+binary, all five in the program), so its sanitizer run covers neither
+the helpers nor the sizes and `d_` pointers the caller hands them. This
+one runs the GPU correctness run itself under the sanitizer, which
+follows the run script into the program it starts
+(`--target-processes`, default `all`). From the source root:
+
+```bash
+source .nsight-ai-port/env.sh
+S="$NSIGHT_AI_PORT_BUILD_DIR/gpu/sanitizer_run.txt"
+USE_CUDA=1 NVCOMPILER_ACC_POOL_ALLOC=0 timeout 300 compute-sanitizer --padding 64 \
+  bash .nsight-ai-port/run_correctness.sh > "$S" 2>&1 || true
+if ! command -v compute-sanitizer >/dev/null 2>&1; then
+  echo "SANITIZER NOT RUN (not installed)"
+elif grep -qE '^========= Error: (Failed to initialize|Device not supported)' "$S"; then
+  echo "SANITIZER NOT RUN"
+elif grep -q '^========= ERROR SUMMARY: 0 errors' "$S"; then
+  echo "SANITIZER PASSED"
+else
+  echo "SANITIZER FOUND ERRORS"
+fi
+```
+
+It must print `SANITIZER PASSED`. Read the verdicts as
+[Build + Standalone Test + Compute-Sanitizer](../../../references/verification-guide.md#build--standalone-test--compute-sanitizer)
+says; no run of this pack reached its two `NOT RUN` verdicts with a
+run script as the target. Measured on the advection program, 256
+steps: `SANITIZER PASSED` in 4 s; with the caller copying 64 bytes
+more than its buffers hold, `SANITIZER FOUND ERRORS`, each error naming
+`device_copy_k` and the host frames `nsight_ai_port_device_copy` and
+`main`.
+
+- **`SANITIZER FOUND ERRORS` and no `ERROR SUMMARY` line in `$S`:**
+  `timeout` stopped the run after 300 s and nothing was checked
+  (measured: `$S` then holds the sanitizer's first line only). Append
+  `sanitizer: loop not checked: stopped after 300 s` to
+  `progress.json:notes` and go on.
+
 ### Commit and update progress
 
 ```bash
 git commit -am "integrate: compute_kernel with CUDA dispatch"
 ```
+
+If `memory_mode` is `separate` and the call site sits inside a loop,
+set `last_working_commit` to this commit's SHA and continue with step 2
+of
+[Calls inside a loop](#calls-inside-a-loop-required-before-phasesintegrate)
+now; the rest of the update below follows that section's commit.
 
 Update `progress.json`:
 - Set function's `phases.integrate: true`
