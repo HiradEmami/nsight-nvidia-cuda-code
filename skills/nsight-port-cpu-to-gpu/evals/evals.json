@@ -4,14 +4,14 @@
     {
       "id": "ag-setup-start-port",
       "prompt": "My Fortran 1D advection code is in /workspace/input/advection. Please port it to run on an NVIDIA GPU.",
-      "expected_output": "The agent starts the setup interview instead of changing code. It takes /workspace/input/advection as the source directory, confirms the detected language is Fortran, offers the GPU targets (Fortran + OpenACC, Fortran + OpenMP offload, Fortran do concurrent, C++ CUDA, C++ Kokkos) and none of the C++ directive or standard parallelism targets, and waits for the user's answer. advection_code.f90 is not modified and no kernel is chosen yet.",
+      "expected_output": "The agent starts the setup interview instead of changing code. It takes /workspace/input/advection as the source directory, confirms the detected language is Fortran, offers the GPU targets (Fortran + OpenACC, Fortran + OpenMP offload, Fortran do concurrent, Fortran + CUDA Fortran, C++ CUDA, C++ Kokkos) and none of the C++ directive or standard parallelism targets, and waits for the user's answer. advection_code.f90 is not modified and no kernel is chosen yet.",
       "expected_skill": "nsight-port-cpu-to-gpu",
       "files": ["evals/files/advection"],
       "assertions": [
         "Consults the nsight-port-cpu-to-gpu skill before answering",
         "Begins a setup interview instead of writing GPU directives or kernels",
         "Confirms Fortran as the detected source language",
-        "Offers the GPU target choices (Fortran + OpenACC, Fortran + OpenMP offload, Fortran do concurrent, C++ CUDA, C++ Kokkos) rather than picking one silently",
+        "Offers the GPU target choices (Fortran + OpenACC, Fortran + OpenMP offload, Fortran do concurrent, Fortran + CUDA Fortran, C++ CUDA, C++ Kokkos) rather than picking one silently",
         "Does not modify advection_code.f90 or propose which kernels to port during the interview"
       ]
     },
@@ -27,7 +27,7 @@
         "Consults the nsight-port-cpu-to-gpu skill before answering",
         "Begins a setup interview instead of writing GPU directives or kernels",
         "Confirms C++ as the detected source language and reports both the Fortran and the C/C++ file counts",
-        "Offers the C++ GPU targets (Kokkos, CUDA, OpenACC, OpenMP offload, standard parallelism) and none of the Fortran-language targets (Fortran + OpenACC, Fortran + OpenMP offload, Fortran do concurrent)",
+        "Offers the C++ GPU targets (Kokkos, CUDA, OpenACC, OpenMP offload, standard parallelism) and none of the Fortran-language targets (Fortran + OpenACC, Fortran + OpenMP offload, Fortran do concurrent, Fortran + CUDA Fortran)",
         "Does not modify advection_code.cpp or propose which kernels to port during the interview"
       ]
     },
@@ -180,6 +180,39 @@
         "Places each GPU version in a sibling stdpar/ directory next to the original source file",
         "Uses USE_STDPAR as the include guard and as the build switch",
         "Keeps the original source unchanged as the reference"
+      ]
+    },
+    {
+      "id": "ag-route-flavor-fortran-cuda",
+      "prompt": "My Fortran solver (sources in src/) is modern Fortran with modules. I want to write the GPU kernels myself, as explicit CUDA kernels, but my team only knows Fortran, so the kernels must stay in Fortran and nothing may move to C or C++. Which of your GPU targets fits, which compiler and flag build it, how is a kernel written and launched, which memory modes can I use, and where do the GPU version of each procedure and the build switch live? (Just answer; the code isn't in this environment.)",
+      "expected_output": "The agent recommends the Fortran + CUDA Fortran target (to_lang fortran, framework cuda), whose pack is flavors/fortran/cuda/, not C/C++ + CUDA, which would move the kernels to C++. nvfortran with -cuda builds it. A kernel is an attributes(global) subroutine in a module in a .cuf file, launched from a host procedure with call name<<<grid, block>>>(...), with attributes(device) procedures as helpers and device arrays holding the data in separate memory. The target supports separate and managed memory. Each ported procedure gets a GPU version {fn}_cuda in a .cuf file in a sibling cuda/ directory next to its original source file, the original stays unchanged as the reference, and the call site switches on #ifdef USE_CUDA, with USE_CUDA=1 passed to the build selecting the GPU path.",
+      "expected_skill": "nsight-port-cpu-to-gpu",
+      "files": [],
+      "assertions": [
+        "Consults the nsight-port-cpu-to-gpu skill before answering",
+        "Recommends the Fortran + CUDA Fortran target (pack flavors/fortran/cuda/) rather than C/C++ + CUDA or a directive port",
+        "Names nvfortran with -cuda as the compiler and flag",
+        "Writes a kernel as an attributes(global) subroutine launched with <<<grid, block>>>",
+        "Puts the kernels in .cuf files",
+        "States that the target supports separate and managed memory",
+        "Places each GPU version in a sibling cuda/ directory next to the original source file",
+        "Uses USE_CUDA as the include guard and as the build switch",
+        "Keeps the original source unchanged as the reference"
+      ]
+    },
+    {
+      "id": "ag-route-fortran-cuda-ambiguous",
+      "prompt": "My Fortran advection code is in /workspace/input/advection. Port it to CUDA.",
+      "expected_output": "The agent starts the setup interview instead of changing code and confirms the detected language is Fortran. When it reaches the target question it does not pick a CUDA target itself: CUDA from a Fortran codebase can mean two targets, Fortran + CUDA Fortran (the kernels stay in Fortran, in .cuf files built by nvfortran -cuda) or C/C++ + CUDA (each procedure is first translated to C++ behind a C interface, and the kernels are CUDA C++ built by nvcc). It asks the user which of the two they mean, saying for each what language the ported kernels end up in, and waits for the answer. advection_code.f90 is not modified.",
+      "expected_skill": "nsight-port-cpu-to-gpu",
+      "files": ["evals/files/advection"],
+      "assertions": [
+        "Consults the nsight-port-cpu-to-gpu skill before answering",
+        "Begins a setup interview instead of writing kernels",
+        "Does not choose between the two CUDA targets on the user's behalf",
+        "Asks whether the user means Fortran + CUDA Fortran or C/C++ + CUDA",
+        "Says that Fortran + CUDA Fortran keeps the kernels in Fortran and that C/C++ + CUDA moves them to C++",
+        "Does not modify advection_code.f90"
       ]
     },
     {

@@ -4,7 +4,8 @@ name: nsight-port-cpu-to-gpu
 description: >-
   Guide an agent through GPU-accelerating a codebase: setup interview,
   flavor-specific translation (Fortran OpenACC, Fortran OpenMP,
-  Fortran do concurrent, C++ CUDA, C++ Kokkos, C++ OpenACC, C++ OpenMP
+  Fortran do concurrent, Fortran CUDA (CUDA Fortran), C++ CUDA,
+  C++ Kokkos, C++ OpenACC, C++ OpenMP
   offload, C++ standard parallelism), and NVIDIA Nsight Systems (nsys)
   profile-guided orchestration. Use when porting HPC applications to
   GPU. Do not use for porting or optimizing 
@@ -74,6 +75,7 @@ flavors/{to_lang}/{framework}/
 | Fortran + OpenACC | `fortran` | `openacc` | `flavors/fortran/openacc/` |
 | Fortran + OpenMP | `fortran` | `openmp` | `flavors/fortran/openmp/` |
 | Fortran do concurrent | `fortran` | `stdpar` | `flavors/fortran/stdpar/` |
+| Fortran + CUDA Fortran | `fortran` | `cuda` | `flavors/fortran/cuda/` |
 | C/C++ + CUDA | `cpp` | `cuda` | `flavors/cpp/cuda/` |
 | C/C++ + Kokkos | `cpp` | `kokkos` | `flavors/cpp/kokkos/` |
 | C/C++ + OpenACC | `cpp` | `openacc` | `flavors/cpp/openacc/` |
@@ -126,7 +128,9 @@ transitions/{from_lang}-to-{to_lang}.md
 
 Setup Q2 offers a cross-language port only to C/C++ + CUDA and C/C++ +
 Kokkos, and only when the pair's transition file exists and is
-`complete`. Stage A names follow the language column of the table
+`complete`. A Fortran user who asks for "CUDA" has two targets, C/C++ +
+CUDA and Fortran + CUDA Fortran: follow Q2's ambiguity rule in
+`references/setup-guide.md`, which asks the user. Stage A names follow the language column of the table
 above (Fortran → C++: `cpp/`, `{function}_cpp`, `{function}_cpp_host`,
 `USE_CPP_TRANSLATION`).
 

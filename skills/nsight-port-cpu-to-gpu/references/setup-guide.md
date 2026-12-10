@@ -195,29 +195,52 @@ is C/C++ + CUDA or C/C++ + Kokkos and
 C/C++ target (a directive or standard parallelism target).
 This is the only supported-pair check; later stages assume it passed.
 So a Fortran codebase sees every choice whose `to_lang` is `fortran`
-in the table below, plus (b) and (c); a C/C++ codebase sees every
-choice whose `to_lang` is `cpp`.
+in the table below (a, d, h, i), plus (b) and (c); a C/C++ codebase
+sees every choice whose `to_lang` is `cpp`.
+
+Each choice names the language the GPU code ends up in. Show that part
+of each line as written.
 
 > "What GPU target should I port to? Pick one:"
 >
-> **a) Fortran + OpenACC** — nvfortran `-acc`; directives in
-> sibling `openacc/` directories.
-> **b) C/C++ + Kokkos** — Kokkos 4 views/functors in sibling
-> `kokkos/` directories; `nvcc_wrapper`/`nvc++`, C++17.
-> **c) C/C++ + CUDA** — CUDA `.cu` kernels in sibling `cuda/`
-> directories; `nvcc`, C++17.
-> **d) Fortran + OpenMP offload** — nvfortran `-mp=gpu`;
-> `!$omp target` directives in sibling `openmp/` directories.
-> **e) C/C++ + OpenACC** — nvc++ `-acc=gpu`; `#pragma acc`
-> directives in sibling `openacc/` directories, C++17.
-> **f) C/C++ + OpenMP offload** — nvc++ `-mp=gpu`; `#pragma omp
-> target` directives in sibling `openmp/` directories, C++17.
-> **g) C++ standard parallelism** — nvc++ `-stdpar=gpu`; ISO C++
-> parallel algorithms (`std::execution::par_unseq`) in sibling
-> `stdpar/` directories, C++20; managed or unified memory only.
-> **h) Fortran `do concurrent`** — nvfortran `-stdpar=gpu`; ISO
-> Fortran `do concurrent` loops in sibling `stdpar/` directories;
-> managed or unified memory only.
+> **a) Fortran + OpenACC** — GPU code stays in Fortran: nvfortran
+> `-acc`; directives in sibling `openacc/` directories.
+> **b) C/C++ + Kokkos** — GPU code in C++: Kokkos 4 views/functors in
+> sibling `kokkos/` directories; `nvcc_wrapper`/`nvc++`, C++17.
+> **c) C/C++ + CUDA** — GPU code in C++: CUDA C++ `.cu` kernels in
+> sibling `cuda/` directories; `nvcc`, C++17. For a Fortran codebase
+> this is a translation of each procedure to C++ first.
+> **d) Fortran + OpenMP offload** — GPU code stays in Fortran:
+> nvfortran `-mp=gpu`; `!$omp target` directives in sibling `openmp/`
+> directories.
+> **e) C/C++ + OpenACC** — GPU code in C++: nvc++ `-acc=gpu`;
+> `#pragma acc` directives in sibling `openacc/` directories, C++17.
+> **f) C/C++ + OpenMP offload** — GPU code in C++: nvc++ `-mp=gpu`;
+> `#pragma omp target` directives in sibling `openmp/` directories,
+> C++17.
+> **g) C++ standard parallelism** — GPU code in C++: nvc++
+> `-stdpar=gpu`; ISO C++ parallel algorithms
+> (`std::execution::par_unseq`) in sibling `stdpar/` directories,
+> C++20; managed or unified memory only.
+> **h) Fortran `do concurrent`** — GPU code stays in Fortran:
+> nvfortran `-stdpar=gpu`; ISO Fortran `do concurrent` loops in
+> sibling `stdpar/` directories; managed or unified memory only.
+> **i) Fortran + CUDA Fortran** — GPU code stays in Fortran:
+> nvfortran `-cuda`; `attributes(global)` kernels written in Fortran,
+> launched with `<<<grid, block>>>`, in `.cuf` files in sibling
+> `cuda/` directories; separate or managed memory.
+
+**"CUDA" from a Fortran codebase.** When `from_lang` is `fortran` and
+the user asks for CUDA without saying which language the kernels are
+written in ("port it to CUDA", "use CUDA"), two choices match: (c),
+kernels in C++, and (i), kernels in Fortran. Do not choose for the
+user. Ask which one, naming both with the language each kernel ends up
+in, for example: "CUDA can be written in two languages here: (c) C/C++
++ CUDA translates each procedure to C++ and writes `.cu` kernels; (i)
+Fortran + CUDA Fortran keeps everything in Fortran and writes
+`attributes(global)` kernels in `.cuf` files. Which one?" Wait for the
+answer before writing `config.json`. "CUDA Fortran", "CUDA in Fortran"
+or `.cuf` means (i); "CUDA C++", "CUDA C" or `.cu` means (c).
 
 | Choice | `to_lang` | `framework` |
 |--------|-----------|-------------|
@@ -229,6 +252,7 @@ choice whose `to_lang` is `cpp`.
 | (f) | `cpp` | `openmp` |
 | (g) | `cpp` | `stdpar` |
 | (h) | `fortran` | `stdpar` |
+| (i) | `fortran` | `cuda` |
 
 `from_lang` comes from Q1b; `to_lang` + `framework` come from the
 choice above. Write all three to `config.json`.
@@ -526,13 +550,18 @@ Read `supports_memory_mode` in the flavor manifest:
 >    every array the GPU touches must be allocated by code the NVHPC
 >    compiler built with managed memory in effect; the pack's
 >    `patterns.md` lists which storage that covers in its language
->    (data allocated by another compiler never is).
+>    (data allocated by another compiler never is). CUDA Fortran
+>    rewrites no allocation site either: `-cuda -gpu=mem:managed`
+>    makes every allocatable array of the GPU build managed; other
+>    storage (fixed-size, automatic, pointer) is copied on each call.
 > 2. **Explicit** — Discrete GPU memory. You control
 >    data movement explicitly, hoisted to the widest stable
 >    scope (never per-kernel on hot paths). OpenACC: `!$acc
 >    data` / `copyin` / `copyout`. OpenMP: `!$omp target data`
 >    / `map(to:)` / `map(from:)`. Kokkos: device Views + host
 >    mirror + `deep_copy`. CUDA: `cudaMalloc` + `cudaMemcpy`.
+>    CUDA Fortran: `device` arrays, copied by array assignment
+>    (`u_d = u`).
 > 3. **Unified** — Hardware-coherent memory (e.g. GH200, or HMM
 >    on supported platforms). Ordinary host allocations are
 >    already device-accessible, so **no** allocator changes and
@@ -543,12 +572,15 @@ Read `supports_memory_mode` in the flavor manifest:
 >    unified_shared_memory`. Kokkos: non-owning unmanaged Views
 >    over host pointers. CUDA: pass host pointers directly to
 >    kernels. Standard parallelism (stdpar): `-gpu=mem:unified`.
+>    CUDA Fortran: `-cuda -gpu=mem:unified` builds, but the pack has
+>    not verified it; offer choice 1 or 2 for that target.
 
 The three modes differ in **who provides coherence**: you
 (`separate`), the CUDA runtime through a managed allocator
 (`managed`), or the hardware (`unified`). Only `unified` depends
 on the platform; `managed` is portable but obliges you to change
-every allocation that a kernel touches.
+every allocation that a kernel touches, except in the packs choice 1
+says rewrite no allocation site.
 
 Map the choice to `memory_mode`:
 - 1 → `"managed"`
@@ -755,6 +787,20 @@ A call inside a loop follows "Calls inside a loop" in
 `flavors/fortran/stdpar/patterns.md`, including its check for platforms
 without concurrent managed access. See
 `flavors/fortran/stdpar/build-integration.md`.
+
+**Fortran + CUDA Fortran (nvfortran):**
+
+| `memory_mode` | nvfortran flags | Code in GPU files |
+|---------------|-----------------|-------------------|
+| `separate` | `-cpp -cuda -gpu=ccNN,mem:separate` | `attributes(global)` kernels in `.cuf` files; host arrays copied by the translated procedure, or `device` arrays the caller keeps across its loop, unless recorded as `residency-deferred:` (patterns.md) |
+| `managed` | `-cpp -cuda -gpu=ccNN,mem:managed` | The same `.cuf` files; every array passed is allocatable, allocated in a unit the GPU build compiles (patterns.md) |
+| `unified` | `-cpp -cuda -gpu=ccNN,mem:unified` | The same; builds, not verified by the pack (coherent HW required) |
+
+`nvfortran -cuda` compiles every project Fortran source on the GPU path
+and links; C sources keep the project's C compiler. A call inside a
+loop follows "Calls inside a loop" in `flavors/fortran/cuda/patterns.md`,
+including its check for platforms without concurrent managed access.
+See `flavors/fortran/cuda/build-integration.md`.
 
 ## Creating `.nsight-ai-port/`
 
