@@ -19,7 +19,8 @@ and the original keeps it (see
 
 ## No offload in Phase 2
 
-Standard C++ only, plus the host OpenMP directives the project already
+Standard C++ only (standard C in a C project, whose
+`config.json:source_dialect` is `c`), plus the host OpenMP directives the project already
 has. Do not add `#pragma omp target`, `-mp=gpu` flags, or the
 `USE_OPENMP` guard. Offload directives come in Phase 4c.
 

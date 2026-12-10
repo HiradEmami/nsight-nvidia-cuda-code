@@ -52,7 +52,7 @@ otherwise ask the user:
   `progress.json` / `history/` and stop.
 
 The scoped mini-interview reuses the existing `from_lang` /
-`to_lang` / `framework`, `memory_mode`, `translation_mode`,
+`source_dialect` / `to_lang` / `framework`, `memory_mode`, `translation_mode`,
 `include_guard`, and correctness scripts. Only the performance
 workload(s) are re-asked. Do **not** re-run the full interview for
 **(a)**. 
@@ -175,7 +175,7 @@ comparison harness the port copies in — `{source_dir}/{framework}/test/`
 — so answer with the root of the source tree being ported rather than a
 subdirectory inside it.
 
-### Q1b: Detect source language → `from_lang`
+### Q1b: Detect source language → `from_lang`, `source_dialect`
 
 Do NOT ask this — **auto-detect** it from the source tree, then
 confirm with the user. Count source files by extension under
@@ -184,21 +184,39 @@ confirm with the user. Count source files by extension under
 ```bash
 # Fortran:       .f90 .F90 .f .F .for .FOR .ftn .FTN .fpp .FPP
 #                .f95 .F95 .f03 .F03 .f08 .F08
-# C/C++ sources: .cpp .cc .cxx .C .c++ .c
+# C sources:     .c
+# C++ sources:   .cpp .cc .cxx .C .c++
 # C++ headers:   .hpp .hh .hxx .h++
 # Shared header: .h  — Fortran sources `#include` these too, so count
 #                it as C/C++ only when the tree has no Fortran sources.
 ```
 
-C++ headers count toward C/C++: a header-only or template-heavy C++
+C sources, C++ sources and both kinds of header all count toward
+C/C++. C++ headers count too: a header-only or template-heavy C++
 tree has few `.cpp` files and would otherwise lose to a handful of
 Fortran sources.
 
-Set `from_lang` to the dominant language (`fortran` or `cpp`) and
-confirm with both counts, so a mixed tree is visible to the user:
+Set `from_lang` to the dominant language (`fortran` or `cpp`). When it
+is `cpp`, also set `source_dialect`: `c` when the tree has at least one
+`.c` file and no C++ source or C++ header; `cpp` otherwise, a tree with
+both C and C++ sources included. `.h` files never decide the dialect.
+When `from_lang` is `fortran`, `source_dialect` keeps the template's
+empty value, `""`.
+
+Confirm with both counts, so a mixed tree is visible to the user:
 "I counted **{n_fortran}** Fortran and **{n_cpp}** C/C++ files, so I
-am treating this as a **{from_lang}** codebase — correct?"
-If the user overrides, use their value.
+am treating this as a **{from_lang}** codebase — correct?" When
+`from_lang` is `cpp`, the same question names the dialect: "I counted
+**{n_fortran}** Fortran and **{n_cpp}** C/C++ files ({n_c} `.c`,
+{n_cxx} C++ sources and headers), so I am treating this as a **C**
+codebase — correct?", with **C++** in place of **C** when
+`source_dialect` is `cpp`. If the user overrides either value, use
+theirs.
+
+A C codebase (`source_dialect: c`) is ported with `from_lang` and
+`to_lang` both `cpp`; its standalone tests, and with some targets its
+translated files, are C. See
+[A C project](verification-guide.md#a-c-project-source_dialect-c).
 
 ### Q2: GPU porting target → `to_lang`, `framework`
 
@@ -244,6 +262,13 @@ of each line as written.
 > nvfortran `-cuda`; `attributes(global)` kernels written in Fortran,
 > launched with `<<<grid, block>>>`, in `.cuf` files in sibling
 > `cuda/` directories; separate or managed memory.
+
+**A C codebase** (`source_dialect: c`). Before showing the C/C++
+choices, open `flavors/cpp/{framework}/translation.md` of each. Where it
+has a section "C sources", that choice's GPU code stays in C: show its
+line with "GPU code in C", `nvc` in place of `nvc++`, and no C++
+standard. Show every other C/C++ choice as written, ending in "(a C++
+file that your C code calls through `extern "C"`)".
 
 **"CUDA" from a Fortran codebase.** When `from_lang` is `fortran` and
 the user asks for CUDA without saying which language the kernels are
@@ -688,6 +713,12 @@ files directly. In a sibling-only pack it is the whole guide.
 Map `config.json:memory_mode` to the flavor's build flags and
 record the mapping in `.nsight-ai-port/build_notes.txt`.
 
+In a C codebase (`source_dialect: c`) whose pack's `translation.md` has
+a section "C sources", read `nvc` for `nvc++` in that pack's table and
+paragraph below, with no C++ standard: `nvc` takes the same flags,
+compiles every project source and drives the link (the pack's
+`build-integration.md`, section "C sources").
+
 **Fortran + OpenACC (nvfortran):**
 
 | `memory_mode` | nvfortran memory flag | Data directives in GPU code |
@@ -844,6 +875,7 @@ in every field from the interview answers above:
 | `schema_version` | `"MAJOR.MINOR.PATCH"` string; copy from the template, never edit it |
 | `source_dir` | Q1 |
 | `from_lang` | Q1b (auto-detected) |
+| `source_dialect` | Q1b (auto-detected): `"c"` or `"cpp"` when `from_lang` is `cpp`; for any other `from_lang` the field does not apply and keeps the template's empty value, `""` |
 | `to_lang`, `framework` | Q2 |
 | `performance_mode` | Q3 Step 1 (`"single"` or `"sequence"`) |
 | `problems[]` | Q3/Q4 — one entry per workload (`id`, `description`, scripts, `notes`, `covers`) |

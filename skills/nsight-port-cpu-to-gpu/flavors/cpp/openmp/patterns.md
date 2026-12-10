@@ -10,6 +10,10 @@ This is **OpenMP target offload**: every GPU construct starts with
 flags (see [build-integration.md](build-integration.md)): its per-loop
 report is how you confirm what the compiler did with each directive.
 
+In a C project (`config.json:source_dialect` is `c`), the snippets
+below take the C forms of
+[C sources](translation.md#c-sources).
+
 ## Core Directives
 
 The examples in this section show compute directives only, as a

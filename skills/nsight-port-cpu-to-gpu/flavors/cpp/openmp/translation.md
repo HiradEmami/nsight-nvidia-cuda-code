@@ -15,7 +15,9 @@ directives (`#pragma omp target ...`), in
 `sibling` translation mode only (`config.json:translation_mode` is
 always `"sibling"`). The steps below are a same-language port
 (`from_lang == to_lang == cpp`); a Fortran codebase is never offered
-this pack.
+this pack. In a C project (`config.json:source_dialect` is `c`), read
+[C sources](#c-sources) first: it gives the C form of every file,
+snippet and command below.
 
 Names used below:
 
@@ -184,7 +186,7 @@ they run on the host in both builds (see
 
 3. **Write the test program** in the original language (see
    [Test `main` must be in the original language](../../../references/verification-guide.md#test-main-must-be-in-the-original-language)),
-   which here is C++:
+   which here is C++ (C in a C project: [C sources](#c-sources)):
    `src/physics/openmp/test/test_{function}/test_{function}.cpp`
 
    ```cpp
@@ -458,8 +460,9 @@ Files in `{parent}/openmp/` are compiled only on the GPU path. Write
 ## Phase 4d: Verify Numerical Correctness
 
 The comparison harness ships with the skill as compilable source. Do
-not re-derive it inline. Copy the C++ header **once for the whole
-port**, at the source root rather than beside each original — see
+not re-derive it inline. Copy the C++ header (in a C project, the C
+header of [C sources](#c-sources)) **once for the whole port**, at the
+source root rather than beside each original — see
 [verification-guide.md](../../../references/verification-guide.md#one-copy-per-port-at-the-source-root).
 Skip the copy if the file is already there:
 
@@ -769,3 +772,212 @@ If a session is interrupted, check `.nsight-ai-port/progress.json`:
    ```bash
    source .nsight-ai-port/env.sh && bash .nsight-ai-port/build_correctness.sh
    ```
+
+## C sources
+
+This section applies when `config.json:source_dialect` is `c`: a C
+project (Q1b in
+[setup-guide.md](../../../references/setup-guide.md#q1b-detect-source-language--from_lang-source_dialect)).
+Every phase above runs as written, in C, with the changes below. The
+build side is the section
+[C sources](build-integration.md#c-sources) of build-integration.md.
+
+### Files
+
+Every `.cpp` in a path or file name this pack gives for a file of the
+port (the original, the translated function, its declaration, the
+tests, the device utilities, the harness) reads `.c`, and every `.hpp`
+reads `.h`, in the commands and grep patterns that name them too:
+
+| Artifact | Path |
+|----------|------|
+| Translated function | `{parent}/openmp/{function}_openmp.c` |
+| Its declaration | `{parent}/openmp/{function}_openmp.h` |
+| Standalone test source | `{parent}/openmp/test/test_{function}/test_{function}.c` |
+| Device utilities | `{parent}/openmp/device_utils.h` |
+| Device util test | `{parent}/openmp/test/test_device_utils/test_device_utils.c` |
+| Comparison harness | `$NSIGHT_AI_PORT_SOURCE_DIR/openmp/test/compare_field.h` (one per port) |
+
+The build files are the exception: what changes in them is in
+build-integration.md.
+
+### Language
+
+Every file the port writes is C99, the test `main` among them: a C++
+test would not exercise the C build the project ships (see
+[A C project](../../../references/verification-guide.md#a-c-project-source_dialect-c)).
+`nvc -mp=gpu` compiles the translated file. It takes the original's
+parameters with `restrict` on each pointer parameter, in its
+declaration and its definition; leave `restrict` off two pointer
+parameters through which a call site passes the same or overlapping
+arrays (a C99 rule: no run here covers an aliasing call). No references, templates, classes, namespaces, overloads or
+default arguments.
+
+The C form of each C++ construct in this pack's snippets:
+
+| C++ in a snippet | C |
+|------------------|---|
+| `#include <cstdio>`, `<cmath>`, `<vector>` | `#include <stdio.h>`, `<math.h>`, `<stdlib.h>` |
+| `std::printf`, `std::sin`, `std::fabs`, `std::fmax` | `printf`, `sin`, `fabs`, `fmax` |
+| `int main()` | `int main(void)` |
+| `std::vector<T> v(m);`, then `v.data()` | `T *v = malloc((size_t)m * sizeof *v);` with a `NULL` check that returns `1`, then `v`; `free(v)` before the function's last `return` |
+| `static bool marker_printed = false;`, `marker_printed = true;` | `static int marker_printed = 0;`, `marker_printed = 1;` |
+| an `inline` device utility | a `static inline` one (run with `nvc` and `gcc`; a plain C99 `inline` definition, not run, can leave an undefined reference) |
+| `#include <nvtx3/nvtx3.hpp>` and `nvtx3::scoped_range fn{"<name>"};` | `#include <nvtx3/nvToolsExt.h>` and `nvtxRangePushA("<name>");`, with `nvtxRangePop();` before every `return` of the function and at its end |
+| a container assignment `u = u_new;` (patterns.md) | its C form, `memcpy(u, u_new, n * sizeof *u);`: the same host statement |
+| a member `p_` or `this` inside a region (patterns.md) | a struct field (`s->p`, `s.p`): the same rule, a local taken before the region |
+
+### Phase 4b in C
+
+The test program of step 3:
+
+```c
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "solver.h"          /* declares the ORIGINAL function */
+
+int main(void) {
+  /* Test extents: pick them from the function's own real extents
+     (rank, aspect ratio, halo width). The values below are only a
+     placeholder for a 3-D structured field. */
+  const int nx = 100, ny = 100, nz = 50;
+  const size_t n = (size_t)nx * ny * nz;
+  /* One input, shared by both paths. Two outputs, named for their role
+     in the comparison: the harness takes (candidate, reference). */
+  double *input = malloc(n * sizeof *input);
+  double *output_reference = malloc(n * sizeof *output_reference);
+  double mean_abs = 0.0, peak = 0.0;
+  if (input == NULL || output_reference == NULL) return 1;
+  for (size_t i = 0; i < n; ++i)
+    input[i] = sin(0.001 * (double)i);   /* realistic values here */
+
+  /* Call the ORIGINAL function: it produces the reference */
+  compute_kernel(input, output_reference, nx, ny, nz);
+
+  /* Smoke fingerprint only, NOT a correctness gate. Never gate on a
+     bare sum (see references/verification-guide.md). */
+  for (size_t i = 0; i < n; ++i) {
+    mean_abs += fabs(output_reference[i]);
+    peak = fmax(peak, fabs(output_reference[i]));
+  }
+  mean_abs /= (double)n;
+  printf("Output mean|v| %g  peak|v| %g\n", mean_abs, peak);
+
+#ifdef USE_OPENMP
+  /* GPU comparison block: EMPTY for now. Phase 4d fills it in. */
+#endif
+
+  free(output_reference);
+  free(input);
+  printf("TEST PASSED\n");
+  return 0;
+}
+```
+
+The placeholder files of step 4:
+
+```c
+/* src/physics/openmp/compute_kernel_openmp.h */
+#pragma once
+void compute_kernel_openmp(const double *restrict input,
+                           double *restrict output, int nx, int ny, int nz);
+```
+
+```c
+/* src/physics/openmp/compute_kernel_openmp.c  (nvc -mp=gpu) */
+#include "compute_kernel_openmp.h"
+
+void compute_kernel_openmp(const double *restrict input,
+                           double *restrict output, int nx, int ny, int nz) {
+  /* Phase 4c: execution marker, then the loop nest with directives */
+}
+```
+
+### Phase 4c in C
+
+The marker opens `{function}_openmp`:
+
+```c
+#include <stdio.h>
+/* ... first statements of {function}_openmp: */
+static int marker_printed = 0;
+if (!marker_printed) {
+  printf("NSIGHT_AI_PORT_FRAMEWORK_EXEC: {function}\n");
+  marker_printed = 1;
+}
+```
+
+The `function:` NVTX range follows it and is closed before every
+`return` and at the end of the function:
+
+```c
+#include <nvtx3/nvToolsExt.h>
+/* ... after the marker: */
+nvtxRangePushA("function:src/physics/solver.c:compute_kernel");
+/* ... the loop nests ... */
+nvtxRangePop();
+```
+
+### Phase 4d in C
+
+Copy the C harness, once for the whole port; skip the copy if the file
+is already there:
+
+```bash
+mkdir -p "$NSIGHT_AI_PORT_SOURCE_DIR/openmp/test"
+cp "$SKILL_DIR/assets/test-harness/compare_field.h" \
+   "$NSIGHT_AI_PORT_SOURCE_DIR/openmp/test/"
+```
+
+Its contract, the C form of the C++ one above:
+
+| Call | What it does |
+|------|--------------|
+| `nsight_ai_port_tolerances_for(sizeof(double))` | element-size defaults (`sizeof(float)` for a `float` field), then `WMAD_TOL` / `ABS_TOL` / `REL_TOL` / `REL_FLOOR` / `MAX_REL_CHECK` from the environment |
+| `nsight_ai_port_compare_field_f64(candidate, reference, n, &tol, weights)` | a `double` field (`nsight_ai_port_compare_field_f32`: a `float` one); `weights` is the cell volume or area on a non-uniform mesh, `NULL` on a uniform one |
+| `nsight_ai_port_report_and_gate(&result, &tol, label)` | prints `wmad`, `max_rel`, `n_exceed` of `n_total`, and the worst flat index; returns `1` on pass, `0` on failure |
+
+The two headers, at file scope after the test's other `#include`s:
+
+```c
+#ifdef USE_OPENMP
+#include "compare_field.h"
+#include "compute_kernel_openmp.h"
+#endif
+```
+
+The block in `main()`, before the `free` calls:
+
+```c
+#ifdef USE_OPENMP
+  {
+    /* Identical inputs to both paths: `input` is passed unchanged, so the
+       reference call above must not have modified it. If it does, keep a
+       pristine copy before that call and pass the copy here. */
+    double *output_candidate = calloc(n, sizeof *output_candidate);
+    const nsight_ai_port_tolerances tol =
+        nsight_ai_port_tolerances_for(sizeof(double));
+    nsight_ai_port_compare_result result;
+    if (output_candidate == NULL) return 1;
+    compute_kernel_openmp(input, output_candidate, nx, ny, nz);
+
+    /* `output_reference` came from the guard-free CPU reference. */
+    result = nsight_ai_port_compare_field_f64(output_candidate,
+                                              output_reference, n, &tol, NULL);
+    if (!nsight_ai_port_report_and_gate(&result, &tol, "compute_kernel"))
+      return 1;
+    free(output_candidate);
+  }
+#endif
+```
+
+Each further comparison (another output, another branch) is one more
+`nsight_ai_port_compare_field_f64` and
+`nsight_ai_port_report_and_gate` pair, labelled by the label table
+above.
+
+### Phase 4e in C
+
+The call-site swap is the one above, with the C header:
+`#include "openmp/compute_kernel_openmp.h"` under `#ifdef USE_OPENMP`.

@@ -16,7 +16,7 @@ metadata:
     - David Appelhans <dappelhans@nvidia.com>
     - Yifei Wu <yifwu@nvidia.com>
     - Pranay Reddy Kommera <pkommera@nvidia.com>
-  version: "6.0.0"
+  version: "6.1.0"
   tags:
     - gpu
     - hpc
@@ -31,6 +31,7 @@ metadata:
   languages:
     - fortran
     - cpp
+    - c
     - cuda
   domain: devtools
 compatibility: >-
@@ -275,7 +276,7 @@ orchestrators/           ← nsys workflow (orchestrator.md)
 subskills/               ← refactor, utilities, translate-function
 references/              ← setup, verification, feedback
 assets/                  ← config / progress templates
-  test-harness/          ← shipped source (compare_field), keyed on from_lang
+  test-harness/          ← shipped source (compare_field), keyed on from_lang + source_dialect
 scripts/                 ← gpu-check.sh, profile-check.sh
 ```
 
@@ -472,7 +473,7 @@ to the pack's `flavors/{to_lang}/{framework}/build-integration.md`.
 **Schema-version check on resume.** There is **one** version number for
 the whole skill. It appears in this file's frontmatter (`metadata.version`) and in
 all three state templates, and every copy always carries the same value.
-The value is a quoted `"MAJOR.MINOR.PATCH"` string (for example `"6.0.0"`),
+The value is a quoted `"MAJOR.MINOR.PATCH"` string (for example `"6.1.0"`),
 never a bare number:
 
 | File | Template |
@@ -488,6 +489,11 @@ string — the project was started under a different skill version.
 **Warn the user** that behavior may be undefined, say which files
 disagree and in which direction, and **ask whether to proceed** before
 continuing. Do not silently migrate or overwrite a state file.
+
+If the user proceeds and `config.json` has no `source_dialect` (a
+project set up before 6.1.0, when every `cpp` tree was ported as C++),
+read it as `"cpp"` when `from_lang` is `cpp` and as `""` otherwise, and
+leave `config.json` as it is.
 
 When you change the shape of any state file, bump `metadata.version` in the
 frontmatter and `schema_version` in all three templates together. They

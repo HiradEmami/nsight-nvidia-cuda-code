@@ -264,7 +264,8 @@ Every standalone test executable's `main` / `program` unit must be in the
 **original** language — the language the project was written in before any
 translation. For a Fortran project ported to CUDA C++, every test
 executable is a Fortran program, in Stage A and Stage B alike. For a C++
-project, every test executable has a C++ `main`.
+project, every test executable has a C++ `main`; for a C project
+(`config.json:source_dialect` is `c`), a C `main`.
 
 This is not a style preference. The translated function is reached from the
 original code through an interop shim — a `bind(C)` interface, a
@@ -280,7 +281,8 @@ The rule follows directly:
 | Original language | Test `main` | Reference call | Candidate call |
 |---|---|---|---|
 | Fortran | Fortran `program` | the original directly (`use` its module) | via `bind(C)` interface — the production shim |
-| C/C++ | C++ `main` | the original directly | via `extern "C"` declaration |
+| C++ (`source_dialect: cpp`) | C++ `main` | the original directly | via `extern "C"` declaration |
+| C (`source_dialect: c`) | C `main` | the original directly | via the translated function's header, which C includes (see [A C project](#a-c-project-source_dialect-c)) |
 
 Calling the reference **directly** is the other half of it. Because the
 harness is already in the original language, the reference needs no wrapper
@@ -290,7 +292,62 @@ itself disagree with the real call path.
 Build implication: the mixed-language link is driven from the original
 language's compiler (e.g. `nvfortran ... -c++libs` for a Fortran program
 linking C++ objects). Record that in `.nsight-ai-port/build_notes.txt` during build
-exploration.
+exploration. A C project whose pack has no C form is the exception: see
+the next section.
+
+### A C project (`source_dialect: c`)
+
+A C project's test `main` is C with every pack. A C++ `main` would
+compile and pass, but it does not exercise the C build the project
+ships: its C compiler, its C headers and the C linkage of every call.
+What the translated file is depends on the pack's
+`flavors/cpp/{framework}/translation.md`:
+
+- **It has a section "C sources".** The pack has a C form: the
+  translated file is C as well. That section, and the section "C
+  sources" of the pack's `build-integration.md`, give the file names,
+  the compiler and the driver that links.
+- **It has none.** The pack has no C form, and its translated file stays
+  C++, under the pack's own file names and compiler. Its header, which
+  the C call site and the C test include, must also compile as C: C
+  types only, and the declaration inside an `extern "C"` block that only
+  C++ sees:
+  ```c
+  #pragma once
+  #ifdef __cplusplus
+  extern "C" {
+  #endif
+  void compute_kernel_{framework}(const double *input, double *output,
+                                  int nx, int ny, int nz);
+  #ifdef __cplusplus
+  }
+  #endif
+  ```
+  The translated C++ file includes that header before its definition,
+  so the definition gets C linkage. The test is
+  `test_{function}.c`, written by the pack's Phase 4b and 4d with the C
+  harness of the table in
+  [`compare_field` is shipped source](#compare_field-is-shipped-source-not-something-you-write)
+  in place of `compare_field.hpp`, whose calls take their C names
+  (`nsight_ai_port_tolerances_for(sizeof(double))`,
+  `nsight_ai_port_compare_field_f64(candidate, reference, n, &tol, NULL)`,
+  `nsight_ai_port_report_and_gate(&result, &tol, label)`, which returns
+  `0` on failure). Every C file, the test among them, is compiled by the
+  C compiler that the pack's `build-integration.md` gives C sources on
+  the GPU path, or by the project's own C compiler where it names none.
+  The test and the program are linked by the command that links the
+  pack's C++ tests, with the project's own link libraries (`-lm`) at
+  its end. A C++ statement that the pack writes into the test `main` or
+  the caller, such as a library's initialize and finalize calls, goes
+  into an `extern "C"` function defined in the translated C++ file,
+  which the C code calls.
+
+The second case was run with one pack that has no C form (HPC SDK 25.7,
+`managed`: the header above, a C test `main` with `compare_field.h`
+compiled by `nvc`, linked by the pack's `nvc++` link command; it printed
+the marker and `VERIFICATION PASSED`). The same objects linked by `nvc`
+failed with undefined C++ library symbols, which is why the C++ driver
+links. No run backs the initialize and finalize wrapper.
 
 ## GPU Execution Marker
 
@@ -310,7 +367,8 @@ subroutine compute_kernel_gpu(args)
 ```
 
 The C/C++ form is the same shape with a function-local
-`static bool marker_printed = false;`.
+`static bool marker_printed = false;` (in C,
+`static int marker_printed = 0;`).
 
 Where the body lives decides whether a guard is needed:
 
@@ -472,13 +530,15 @@ The skill ships one compiled, self-tested implementation per language under
 `assets/test-harness/`. Copy it in and call it — do not hand-write the
 metric into a test, and do not paste it into a document. Which file you
 copy is decided by `config.json:from_lang`, the **original** language,
-because that is the language every test `main` is written in. It is never
-decided by the target language or the framework:
+and for `cpp` by `source_dialect`, because that is the language every
+test `main` is written in. It is never decided by the target language or
+the framework:
 
-| `from_lang` | File to copy |
-|---|---|
-| `fortran` | `assets/test-harness/compare_field.f90` (module `nsight_port_compare`) |
-| `cpp` | `assets/test-harness/compare_field.hpp` (namespace `nsight_ai_port`) |
+| `from_lang` | `source_dialect` | File to copy |
+|---|---|---|
+| `fortran` | `""` | `assets/test-harness/compare_field.f90` (module `nsight_port_compare`) |
+| `cpp` | `cpp` | `assets/test-harness/compare_field.hpp` (namespace `nsight_ai_port`) |
+| `cpp` | `c` | `assets/test-harness/compare_field.h` (C99, every name prefixed `nsight_ai_port_`) |
 
 #### One copy per port, at the source root
 
@@ -506,9 +566,9 @@ build compiles all Fortran into one shared module directory
 (`-module ${MODDIR} -I${MODDIR}`). N copies therefore means N compiles
 writing the same `nsight_port_compare.mod` into one directory: a race
 under `make -j`, and last-writer-wins if the copies ever drift apart.
-One copy has neither problem. The C++ header is header-only, so it
-carries no link or module hazard — but N copies of it can still drift,
-which is reason enough.
+One copy has neither problem. The C++ and C headers are header-only,
+so they carry no link or module hazard — but N copies of one can still
+drift, which is reason enough.
 
 Three consequences:
 
@@ -519,10 +579,16 @@ Three consequences:
 - **The Fortran harness is compiled once.** One object, linked by every
   test; the tests resolve the module through the `-I${MODDIR}` already
   on their compile line. Do not add a per-test copy of that rule.
-- **The C++ harness is not compiled at all.** It is header-only, so a
-  test needs only its directory on the include path.
+- **The C++ and C harnesses are not compiled at all.** Each is
+  header-only, so a test needs only its directory on the include path.
+  The C header calls no math-library function, so it adds no `-lm` to
+  the test's link.
 
-Both harnesses expose the same three-call contract:
+All three harnesses expose the same three-call contract. The C header
+spells each call with the prefix `nsight_ai_port_`, takes the element
+size (`sizeof(double)`) in `tolerances_for`, has one `compare_field` per
+element type (`_f64`, `_f32`), and passes the tolerances and the result
+by pointer; it prints the same lines as the C++ header:
 
 | Call | What it does |
 |---|---|
@@ -538,7 +604,7 @@ The gate `report_and_gate` applies:
 1. a shape disagreement between candidate, reference or weights fails
    unconditionally, and no metric is computed — it is a bug in the test,
    not a numerical result. Only the Fortran harness can check this; the
-   C++ one is passed an explicit element count;
+   C++ and C ones are passed an explicit element count;
 2. any non-finite value in either field fails unconditionally;
 3. `wmad > WMAD_TOL` fails — this is the gate and is not discretionary;
 4. `n_exceed > 0` fails **when `MAX_REL_CHECK` is on** — this one is

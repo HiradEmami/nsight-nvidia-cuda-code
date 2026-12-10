@@ -60,12 +60,17 @@ with code that cannot run on a GPU or cannot be tested in isolation:
      test calls; include it from both `.cpp` files.
    - Add the new `.cpp` to the build next to the original.
 
+   In a C project (`config.json:source_dialect` is `c`) the new files
+   are `{parent}/main.c` (`{parent}/{source}_main.c` if `main.c`
+   exists) and `{parent}/{source}.h`.
+
 ## Refactoring Rules
 
 **DO:**
 - Make structural changes only (move code, change signatures)
 - Keep the same program behavior — outputs must not change
-- Use standard C++ (no GPU framework syntax)
+- Use standard C++ (no GPU framework syntax); standard C in a C
+  project
 - Keep extracted GPU-target signatures as **flat pointers +
   scalars** so a later GPU wrapper can be declared without
   framework types in the host header (CUDA addendum: plain C++
@@ -247,7 +252,9 @@ provide meaningful additional GPU parallelism.
 | CPU (default) | 1 | Original loop structure preserved |
 | GPU translation | > 1 | Fuses outer/inner dims onto the kernel grid |
 
-Existing call sites need no changes when `stride` defaults to `1`.
+Existing call sites need no changes when `stride` defaults to `1`. C
+has no default arguments: in a C project, add `stride` without one and
+pass `1` at every existing call site.
 
 ## Example: Extract Compute Kernel
 

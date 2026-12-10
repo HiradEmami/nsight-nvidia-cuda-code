@@ -117,6 +117,43 @@ struct NvtxRange {
 #define ACC_RANGE(name) NvtxRange acc_range__##__LINE__(name)
 ```
 
+### C sources (`config.json:source_dialect` is `c`)
+
+A C file can use neither the C++ API nor the RAII helper above. It uses
+the C API of the same header-only NVTX 3: `#include
+<nvtx3/nvToolsExt.h>`, `nvtxRangePushA("<name>")` to open a range and
+`nvtxRangePop()` to close it, before every `return` inside the range
+and at its end. It needs no link library: on HPC SDK 25.7 a C program
+built with this API by `gcc` and by `nvc`, with no NVTX library on the
+link line, built and ran. Every C++ example below takes this form
+(`nvtx3::scoped_range it{"iter:timestep"};` becomes
+`nvtxRangePushA("iter:timestep");` with its `nvtxRangePop();` where the
+C++ scope ends). The probe, for a C project, with `COMPILERS` set to
+the project's C compiler and the GPU path's (the line below is the
+`gcc` + `nvc` case):
+
+```bash
+COMPILERS="gcc nvc"
+printf '#include <nvtx3/nvToolsExt.h>\nint main(void) { return 0; }\n' > /tmp/nvtx_probe.c
+for c in $COMPILERS; do
+  if ! command -v "$c" >/dev/null 2>&1; then
+    echo "$c: PROBE ERROR: compiler not found"; continue
+  fi
+  if out=$("$c" ${NSIGHT_AI_PORT_NVTX_INC:+-I"$NSIGHT_AI_PORT_NVTX_INC"} \
+             -c /tmp/nvtx_probe.c -o /dev/null 2>&1); then
+    echo "$c: found"
+  elif printf '%s\n' "$out" | grep -q 'nvtx3/nvToolsExt.h'; then
+    echo "$c: needs -I"
+  else
+    echo "$c: PROBE ERROR:"; printf '%s\n' "$out"
+  fi
+done
+```
+
+Its answers mean what they mean for the C++ probe, and `needs -I` is
+handled the same way: the directory search above finds
+`nvtx3/nvtx3.hpp`, and `nvtx3/nvToolsExt.h` sits beside it.
+
 ### Linking (only if NOT using the header-only API)
 
 CUDA 13+ / recent HPC SDK builds often **omit** `libnvToolsExt`.

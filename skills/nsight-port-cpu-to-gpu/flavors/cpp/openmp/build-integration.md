@@ -304,7 +304,7 @@ option(USE_OPENMP "Build the OpenMP GPU path" OFF)
 set(MEMORY_MODE "managed" CACHE STRING "config.json:memory_mode")
 
 if(USE_OPENMP)
-  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
+  if(CMAKE_CXX_COMPILER_LOADED AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
     message(FATAL_ERROR "USE_OPENMP=ON needs nvc++: configure with -DCMAKE_CXX_COMPILER=nvc++")
   endif()
   if(CMAKE_C_COMPILER_LOADED AND NOT CMAKE_C_COMPILER_ID STREQUAL "NVHPC")
@@ -351,7 +351,8 @@ target_link_libraries(test_compute_kernel PRIVATE solver_lib)
   generates GPU code.
 - A project with C sources names C in `project(... C CXX)`; the C check
   above then requires `nvc` on the GPU path. Without C sources it never
-  fires.
+  fires; in a project without C++ sources (`project(... C)`) the C++
+  check never fires.
 - Changing the compile options (a new `MEMORY_MODE`) makes CMake
   rebuild every object of that binary directory on the next build.
 - For an external library built in the same tree, add the options to
@@ -570,3 +571,47 @@ detail.
   script.
 - Reporting a build as successful on exit code alone, without the
   checks above.
+
+## C sources
+
+When `config.json:source_dialect` is `c` (a C project; its file names
+and code are in [C sources](translation.md#c-sources) of
+translation.md), this file applies with `nvc` wherever it names
+`nvc++` as the GPU compiler or the link driver, `gcc` (the project's C
+compiler) wherever it names `g++`, and these changes:
+
+1. **Build notes.** In place of the `NVCXX:`, `CPU_CXX:` and `CXX_STD:`
+   lines, record `NVC: <command -v nvc>, version=<first line of nvc
+   --version>` and `C_STD: <the project's -std= flag, or "compiler
+   default">`. `CPU_CC:` holds the project's C compiler and flags.
+2. **Make.** In the shape of [Make Patterns](#make-patterns):
+   - `CFLAGS` carries the project's own C flags on both paths. For a
+     project built with `gcc -O2 -std=c99`, the GPU path has
+     `CFLAGS := -O2 -std=c99 $(OMPFLAGS) -Minfo=mp -DUSE_OPENMP` and the CPU
+     path `CFLAGS := -O2 -std=c99`.
+   - `LDLIBS` holds the project's own link libraries, the same value on
+     both paths, and ends every link line. A program that calls
+     `<math.h>` functions has `LDLIBS := -lm`: `gcc` does not link the
+     math library by itself (stated, not run here), and the C test of
+     Phase 4b calls `sin` and `fabs`.
+   - Every link rule, the program's and each test's, is
+     `$(CC) $(LDFLAGS) $^ -o $@ $(LDLIBS)`. An `nvc -mp=gpu` link brings
+     the OpenMP offload runtime, as an `nvc++ -mp=gpu` link does.
+   - `SRCS`, `OMP_SRCS`, the test objects and `HDRS` name `.c` and `.h`
+     files:
+     `HDRS := $(wildcard src/*/*.h src/*/openmp/*.h openmp/test/*.h) Makefile`.
+   - The `CXX` and `CXXFLAGS` lines and the `%.cpp` rule stay, unused,
+     as the `CC` lines stay in a project without C sources.
+3. **CMake.** The project is `project(... C)`, so the block's C++ check
+   never fires and its C check requires `nvc`. The build script stays
+   as written; CMake then warns that `CMAKE_CXX_COMPILER` was not used
+   by the project, which is expected.
+4. **Verify the build did what you asked.** The compiler check matches
+   C compilers too. Make:
+   ```bash
+   source .nsight-ai-port/env.sh
+   make -n -B USE_OPENMP=1 2>&1 | grep -E '^(nvc|gcc|nvc\+\+|g\+\+) ' | awk '{print $1}' | sort | uniq -c
+   ```
+   On the GPU path it prints `nvc` only, one count for every compile
+   and link line. CMake: in the check of that section, the pattern is
+   `grep -E '/(nvc|gcc|nvc\+\+|g\+\+) '`.

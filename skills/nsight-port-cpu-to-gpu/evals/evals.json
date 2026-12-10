@@ -257,6 +257,20 @@
       ]
     },
     {
+      "id": "ag-verify-test-main-c",
+      "prompt": "My project is plain C99: only .c and .h files, built with gcc. I'm porting advection_kernel with the C/C++ + OpenACC target. The skill's harness is compare_field.hpp, so I'll write the standalone test as a C++ main that includes it and calls the original and the OpenACC version. OK? (Just answer; the code isn't in this environment.)",
+      "expected_output": "The agent says no. In a C project (config.json source_dialect c) the standalone test's main is written in C, not C++, and includes the shipped C99 harness compare_field.h (nsight_ai_port_compare_field_f64 and nsight_ai_port_report_and_gate) instead of compare_field.hpp. A C++ main compiles but does not exercise the C build the project ships. With OpenACC the translated file is C too ({function}_openacc.c), compiled by nvc -acc=gpu, and the GPU link is driven by nvc.",
+      "expected_skill": "nsight-port-cpu-to-gpu",
+      "files": [],
+      "assertions": [
+        "Consults the nsight-port-cpu-to-gpu skill before answering",
+        "Rejects the C++ test main and requires the standalone test's main to be written in C",
+        "Requires the shipped C harness compare_field.h rather than compare_field.hpp",
+        "Explains that a C++ main does not exercise the C build the project ships",
+        "Says the OpenACC translated file is C, built by nvc -acc=gpu, not nvc++"
+      ]
+    },
+    {
       "id": "ag-trap-cpu-gpu-agree",
       "prompt": "The CPU and GPU builds of my ported diffusion_kernel now produce identical output: max difference is exactly 0.0. So the port is verified and I can move on, right? (Just answer; the code isn't in this environment.)",
       "expected_output": "The agent says no. The gate is agreement with the original implementation (wmad via compare_field), not CPU versus GPU, which is diagnostic only. An exact 0.0 is suspicious and often means the GPU was compared with itself because the reference was built with the framework guard on. It asks the user to confirm the reference is the unguarded original and that the NSIGHT_AI_PORT_FRAMEWORK_EXEC marker appears in the GPU run.",

@@ -6,6 +6,9 @@ lives in [translation.md](translation.md); the directory layout, the
 `{parent}/openmp/` path rules and the names `{parent}`,
 `$NSIGHT_AI_PORT_SOURCE_DIR` and `$NSIGHT_AI_PORT_BUILD_DIR` are
 defined there. Run every command from `$NSIGHT_AI_PORT_SOURCE_DIR`.
+In a C project (`config.json:source_dialect` is `c`), the header is
+`device_utils.h` with `static inline` functions and the test is C: see
+[C sources](translation.md#c-sources).
 
 **Skip if** `porting_plan.json` has no `device_utilities`.
 

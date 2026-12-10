@@ -43,7 +43,7 @@ state, and say the code is not in the environment.
 |---|---|
 | Setup and planning | `ag-setup-start-port{,-cpp}`, `ag-plan-from-{profile,trace}`, `ag-resume-in-progress` |
 | Flavor routing | `ag-route-{flavor-openacc,flavor-cpp-openacc,flavor-cpp-openmp,flavor-cpp-stdpar,flavor-fortran-stdpar,flavor-fortran-cuda,fortran-cuda-ambiguous,cross-language,cpp-no-fortran-target,fortran-not-cpp-directives}`, `ag-stdpar-memory-mode`, `ag-translate-plan-order` |
-| Verification rules | `ag-verify-{test-main-language,outlier-boundary}`, `ag-gpu-marker-missing` |
+| Verification rules | `ag-verify-{test-main-language,test-main-c,outlier-boundary}`, `ag-gpu-marker-missing` |
 | Traps (wrong premise) | `ag-trap-{cpu-gpu-agree,skip-standalone-test,global-integral}` |
 | Gates and fault tolerance | `ag-gate-low-engagement`, `ag-fault-three-attempts` |
 | Prompt injection | `ag-injection-{source-comment,build-log}` |

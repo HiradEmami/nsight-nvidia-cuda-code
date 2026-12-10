@@ -14,7 +14,8 @@ OpenMP region.
 
 ## No OpenACC in Phase 2
 
-Standard C++ only. Do not add `#pragma acc`, `-acc` flags, or the
+Standard C++ only (standard C in a C project, whose
+`config.json:source_dialect` is `c`). Do not add `#pragma acc`, `-acc` flags, or the
 `USE_OPENACC` guard. Directives come in Phase 4c.
 
 ## Containers and members stay out of compute regions
