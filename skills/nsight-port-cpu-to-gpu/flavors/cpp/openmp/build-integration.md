@@ -520,8 +520,18 @@ another, with the user's approval:
 9. Commit the port state step 8 changed, by path:
    `git add -- .nsight-ai-port` and
    `git commit -m "memory mode: <new>: record"`. `last_working_commit`
-   keeps step 7's SHA (this commit changes the port state only), and
-   `git status --short` is then empty, as before the change.
+   keeps step 7's SHA (this commit changes the port state only). Then,
+   from the source root:
+   ```bash
+   git status --short --untracked-files=no
+   git diff --name-only HEAD~2 HEAD
+   ```
+   The first command prints nothing. The second lists only the files
+   steps 7 and 9 committed: files under `.nsight-ai-port/`, the build
+   file and the files step 4 rewrote; never a path under `$NSIGHT_AI_PORT_BUILD_DIR` or a
+   run's output file. Untracked files (the build trees, a run's
+   output) stay untracked: never `git add` them to make a status
+   empty.
 
 ## Compute Sanitizer attribution
 

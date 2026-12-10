@@ -640,8 +640,8 @@ file:
 | Symbol | What to count |
 |--------|---------------|
 | `N` | calls of `{function}_cuda` the test makes |
-| `K` | kernel launches (`call ...<<<...>>>`) `{function}_cuda_device` makes per call |
-| `R` | `!$cuf kernel do` loops `{function}_cuda_device` runs per call |
+| `K` | kernel launches (`call ...<<<...>>>`) plus `!$cuf kernel do` loops without a reduction (a device-to-device copy loop, for example) that `{function}_cuda_device` runs per call |
+| `R` | `!$cuf kernel do` loops with a reduction (a scalar that accumulates across iterations, [Reductions](patterns.md#reductions)) that `{function}_cuda_device` runs per call |
 | `C` | array assignments between a host and a device array (`x_d = x`, `x = x_d`) `{function}_cuda_host` runs per call |
 
 | Count | `separate` | `managed` |
@@ -650,7 +650,10 @@ file:
 | transfers | `N × (C + 2R)` | `N × 2R` |
 
 Each `!$cuf kernel do` reduction loop is one launch and two copies in
-both modes (measured: [Reductions](patterns.md#reductions)); in
+both modes (measured: [Reductions](patterns.md#reductions)); a
+`!$cuf kernel do` loop without a reduction is one launch and no copy in
+both modes (measured: a device-to-device copy loop inside the
+translated procedure, 1 launch, 0 copies); in
 `managed` the test's allocatable arrays select the device specific, so
 the host specific's `C` copies do not run.
 
@@ -771,7 +774,12 @@ for the dual-path verification protocol and
 
 At the call site in the original code (not the translated file), the
 `use` of the translated module goes with the program unit's other `use`
-statements, and the swap passes the same arguments to both branches:
+statements, and the swap passes the original's arguments to the CPU
+branch and the dummy list Phase 4b step 1 fixed to the GPU branch: the
+same arguments in the same order, except a derived-type argument,
+replaced by the components the loops use (call-site form in
+[refactoring.md](refactoring.md), "Decoupled GPU entry point"), and
+the module variables the loops use, passed after them:
 
 ```fortran
 #ifdef USE_CUDA
@@ -870,19 +878,39 @@ count.
 
 | Mode and caller | Transfers |
 |-----------------|-----------|
-| `managed` | `M × 2R + A`: `A` is the number of times the run executes a whole-array assignment between allocatable arrays (`u = u_new` in the loop: once per iteration) anywhere in the program ([Data](patterns.md#data-what-each-kind-of-array-does)) |
+| `managed` | `M × 2R + A`: `A` is the number of times the run executes a whole-array assignment between allocatable arrays (`u = u_new` in the loop: once per iteration) anywhere in the program, plus one per `allocate` of an allocatable module array ([Data](patterns.md#data-what-each-kind-of-array-does)) |
 | `separate`, call outside any loop | `M × (C + 2R)` |
-| `separate`, call inside a loop, data kept on the device | `D + M × 2R`: `D` is the number of copies the caller's own code runs (each `x_d = x` and `x = x_d` before and after the loop, plus each bracket of step 4 of [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device) times the iterations that run it). The check tells this apart from copying on every call only when `M × C` is larger than `D`; when it is not, run the problem with more iterations |
+| `separate`, call inside a loop, data kept on the device | `D + M × 2R`: `D` is the number of copies the caller's own code runs (each `x_d = x` and `x = x_d` before and after the loop, plus each bracket of step 4 of [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device) times the iterations that run it). The check tells this apart from copying on every call only when `M × C` is larger than `D`; when it is not, run the capture below |
 | `separate`, call inside a loop, `residency-deferred:` recorded | `M × (C + 2R)` |
+
+When the row "data kept on the device" applies and `M × C` is not
+larger than `D`, capture the active problem's performance run instead
+(its `M` is that run's iteration count), from the source root:
+
+```bash
+source .nsight-ai-port/env.sh && \
+  USE_CUDA=1 bash .nsight-ai-port/build_performance.sh
+source .nsight-ai-port/env.sh
+P="$NSIGHT_AI_PORT_BUILD_DIR/gpu/proof_perf"
+USE_CUDA=1 timeout 300 nsys profile --trace=cuda --force-overwrite=true -o "$P" \
+  bash .nsight-ai-port/run_performance.sh > "$P.log" 2>&1; echo "nsys exit $?"
+nsys stats --report cuda_api_sum --format csv --force-export=true "$P.nsys-rep" > "$P.csv" 2>&1
+awk -F, '$9 ~ /^cu(da)?Memcpy/ {n += $3} END {print "transfers: " n+0}' "$P.csv"        # D + M x 2R
+```
+
+If that run's `M × C` is still not larger than `D`, the count cannot
+tell the two apart: say so to the user at the continue gate, with both
+numbers, and go on.
 
 Marker `0`: the GPU path did not execute: `-DUSE_CUDA` did not reach
 the file with the call site, or the run script ran the CPU binary (see
 the verification guide). Marker `1` with launches `0`: the translated
 procedure ran its loops on the host; see the launch-count bullet of
 Phase 4d. A transfer count above its row: an array moves on every
-call (in `separate` with the data kept on the device, a count of `M ×
-(C + 2R)` means the call still selects the host specific: an actual
-argument is not the caller's `_d` array); [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device)
+call (in `separate` with the data kept on the device, a count of
+`D + M × (C + 2R)` means the call still selects the host specific: an
+actual argument is not the caller's `_d` array; measured 515 = 3 + 256
+× 2); [Calls inside a loop](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device)
 says which host statement moves it. Both counts `0`, or `nsys exit` not
 `0`: see the capture bullet of Phase 4d.
 

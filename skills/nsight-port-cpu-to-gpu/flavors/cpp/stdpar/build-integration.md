@@ -576,6 +576,21 @@ new port the user starts):
    `memory-mode: <new>: <problem id>: performance run <seconds> s` to
    `progress.json:notes`, and report it to the user. Profiling the new
    mode is a new run of the skill, which only the user starts.
+9. Commit the port state step 8 changed, by path:
+   `git add -- .nsight-ai-port` and
+   `git commit -m "memory mode: <new>: record"`. `last_working_commit`
+   keeps step 7's SHA (this commit changes the port state only). Then,
+   from the source root:
+   ```bash
+   git status --short --untracked-files=no
+   git diff --name-only HEAD~2 HEAD
+   ```
+   The first command prints nothing. The second lists only the files
+   steps 7 and 9 committed: files under `.nsight-ai-port/`, the build
+   file and the caller's file when step 4 changed it; never a path under `$NSIGHT_AI_PORT_BUILD_DIR` or a
+   run's output file. Untracked files (the build trees, a run's
+   output) stay untracked: never `git add` them to make a status
+   empty.
 
 ## Compute Sanitizer attribution
 

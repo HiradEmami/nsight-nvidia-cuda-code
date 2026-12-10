@@ -53,7 +53,7 @@ Measured with `nvfortran` 25.7, a caller compiled with
 | Actual array arguments, as declared where `{function}_cuda` is called | `mem:separate` | `mem:managed` |
 |---|---|---|
 | `device` arrays | `{function}_cuda_device` | `{function}_cuda_device` |
-| allocatable arrays (local, module, an `allocatable` dummy, or an allocatable component) | `{function}_cuda_host`: copies | `{function}_cuda_device`: no copy |
+| allocatable arrays (local, module, an `allocatable` dummy, or an allocatable component) | `{function}_cuda_host`: copies | `{function}_cuda_device`: no copy (a module array: one `cudaMemcpyToSymbol` at its `allocate`; see [Data](#data-what-each-kind-of-array-does)) |
 | a non-allocatable dummy (`x(:)`, `x(n)`) of the calling procedure, even when its actual further up is allocatable | `{function}_cuda_host`: copies | `{function}_cuda_host`: copies |
 | automatic, fixed-size, `save`d or pointer arrays | `{function}_cuda_host`: copies | `{function}_cuda_host`: copies |
 
@@ -364,7 +364,8 @@ translated procedure with two array arguments, transfers counted as
 
 | Actual argument at the call (kind in the `allocations:` line) | `separate` | `managed` |
 |---|---|---|
-| allocatable in the calling scope: local, module, or an `allocatable` dummy (`allocatable`) | host specific: 2 copies, correct | device specific: 0 copies, correct |
+| allocatable in the calling scope: local, or an `allocatable` dummy (`allocatable`) | host specific: 2 copies, correct | device specific: 0 copies, correct |
+| allocatable module array (`allocatable`) | host specific: 2 copies, correct | device specific: 0 copies per call, correct; its `allocate` adds one `cudaMemcpyToSymbol`, which the transfer counts of Phase 4d and 4e include (measured: two module arrays, 2 at their `allocate`, the same 2 after one call or two) |
 | allocatable component (`h%a`) (`component`) | host specific: 2 copies, correct | device specific: 0 copies, correct |
 | non-allocatable dummy of the calling procedure (`x(:)`, `x(n)`), whatever its actual further up (`passthrough`) | host specific: 2 copies, correct | host specific: 2 copies, correct |
 | automatic array (`automatic`) | host specific: 2 copies, correct | host specific: 2 copies, correct |
@@ -402,7 +403,7 @@ What each entry does (one rule, used by Phase 4b step 4):
 | Kind | `separate` | `managed` |
 |---|---|---|
 | `allocatable`, `component` | go on | go on |
-| `passthrough` | go on | back to planning: a Phase 2 refactor task that declares the calling procedure's dummy `allocatable` (every actual passed to it must then be allocatable). Measured: with that change, 0 copies per call |
+| `passthrough` | go on | back to planning: a Phase 2 refactor task that declares the calling procedure's dummy `allocatable`, by intent and with the conditions on its other callers in [refactoring.md](refactoring.md#pass-through-dummies) (an `intent(out)` dummy becomes `intent(inout)`). Measured: with that change, 0 copies per call |
 | `automatic`, `fixed`, `save`, `pointer` | go on | back to planning: a Phase 2 refactor task that makes the storage allocatable ([refactoring.md](refactoring.md)) |
 | `external` | go on | stop and tell the user: the library's allocation is not managed |
 
@@ -529,7 +530,8 @@ Rules:
 - Check the result with the transfer count of Phase 4e: in `separate`
   it is the table's `D + M × 2R` row, read on a run whose `M × C`
   exceeds `D` (a port that still copies on every call prints
-  `M × (C + 2R)` there); in
+  `D + M × (C + 2R)` there: measured 515 = 3 + 256 × 2, against 3 for
+  the port that keeps its data on the device); in
   `managed` it counts only the whole-array assignments the loop still
   runs on the host (the table's `managed` row).
 - **Deferral.** When the platform check or step 4 leaves the loop as
@@ -552,13 +554,18 @@ wiring the build, from the source root:
 ```bash
 grep -rliE --exclude-dir=.git --exclude-dir=.nsight-ai-port --include='*.[fF]*' --include='*.[cC][uU][fF]' \
   -e 'attributes *\( *(global|device|host)' -e '!\$cuf' \
-  -e '^[[:space:]]*(real|integer|logical|complex|character|type)[^:!]*, *device *(,[^:]*)?::' .
+  -e '^[[:space:]]*[a-z][^!:]*, *device *(,[^:]*)?::' .
 ```
 
 It lists every file with a kernel or device procedure, a `!$cuf`
-directive, or a declaration with the `device` attribute
-(`real(dp), device, allocatable :: a(:)`); a variable named `device`
-(`integer :: device, n`) is not a match. No output: nothing to do. Any
+directive, or a declaration with the `device` attribute, whatever the
+type (`real`, `integer`, `logical`, `complex`, `character`,
+`type(...)`, `double precision`, `double complex`, with or without a
+kind, `real*8`) and wherever `device` stands among the attributes
+(`real(8), allocatable, device :: a(:)`); the attribute statement
+`attributes(device) :: a` is caught by the first pattern. A variable
+named `device` (`integer :: device, n`) is not a match: `device`
+stands after `::` there. No output: nothing to do. Any
 output: stop before editing the build,
 show the files to the user and record them in `build_notes.txt`
 (`HOST_CUDA_FORTRAN:`). A project that already holds CUDA Fortran is
