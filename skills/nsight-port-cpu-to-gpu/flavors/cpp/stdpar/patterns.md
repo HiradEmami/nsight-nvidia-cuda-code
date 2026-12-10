@@ -29,8 +29,8 @@ void scale(const double* in, double* out, int n, double s) {
 }
 ```
 
-- `std::views::iota` is C++20 (`<ranges>`); the GPU path compiles with
-  `-std=c++20`. Under `-std=c++17` `nvc++` stops with `name followed by
+- `std::views::iota` is C++20 (`<ranges>`); the GPU path compiles the
+  files under `stdpar/` with `-std=c++20`. Under `-std=c++17` `nvc++` stops with `name followed by
   "::" must be a class or namespace name`.
 - Both bounds have the same type. For an extent of `std::size_t n`,
   write `std::views::iota(std::size_t{0}, n)` and take `std::size_t i`.
@@ -119,22 +119,37 @@ the CPU.
 
 ### Per-iteration scratch
 
-Declare it inside the lambda, with a compile-time bound:
+Declare it inside the lambda, sized by a compile-time bound that the
+original already has (a constant it declares, or the fixed size of its
+own scratch array), and check the runtime extent against that bound on
+the host, before the algorithm call:
 
 ```cpp
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <execution>
 #include <ranges>
 
+constexpr int NK_MAX = 16;            // the original's own bound on nk
+
 void columns(const double* in, double* out, int ncol, int nk) {
+  if (nk > NK_MAX) {                  // host check, before the call
+    std::fprintf(stderr, "columns: nk=%d exceeds NK_MAX=%d\n", nk, NK_MAX);
+    std::abort();
+  }
   auto cols = std::views::iota(0, ncol);
   std::for_each(std::execution::par_unseq, cols.begin(), cols.end(), [=](int col) {
-    double work[16];                 // NK_MAX: the largest column depth
+    double work[NK_MAX];
     for (int k = 0; k < nk; ++k) work[k] = in[col * nk + k];
     for (int k = 0; k < nk; ++k) out[col * nk + k] = 0.5 * work[k];
   });
 }
 ```
+
+An original whose scratch has no compile-time bound (a `std::vector`
+or a variable-length array sized by `nk`) is not translated with this
+pattern; see the list below.
 
 ### Loops this pack does not translate
 
@@ -148,7 +163,8 @@ loop-coverage line (translation.md, Phase 4c):
 - several iterations writing the same element (a histogram, a
   scatter-add);
 - an early exit (`break`, `return`, `goto` out of the loop);
-- I/O, a host library call, or an allocation inside the loop body;
+- I/O, a host library call, or an allocation inside the loop body
+  (scratch sized at run time with no compile-time bound included);
 - any call the lambda rules below forbid.
 
 ## Lambda rules
@@ -232,22 +248,32 @@ on (see [build-integration.md](build-integration.md#memory-modes)).
 ### The managed-mode rule
 
 **Data touched in a parallel algorithm body must be heap data
-allocated in a translation unit compiled with `-stdpar`.** In
-`managed` mode `nvc++` places in managed memory only the allocations
-(`new`, `malloc`, `std::vector`, `std::make_unique`) made by code it
-compiled with `-stdpar=gpu -gpu=mem:managed`. Everything else is
-ordinary host memory, and the GPU faults on it:
+allocated in a translation unit that the NVHPC compiler built with
+managed memory in effect.** Only those allocations (`new`, `malloc`,
+`std::vector`, `std::make_unique`) are placed in managed memory.
+Everything else is ordinary host memory, and the GPU faults on it.
 
-| The array the lambda touches | Run (`managed`) |
+Observed with NVIDIA HPC SDK 25.7 on the test machine (the unit that
+allocates compiled as in the first column; the lambda's unit and the
+link always `nvc++ -stdpar=gpu -gpu=mem:managed`): "managed memory in
+effect" means `-gpu=mem:managed` given to `nvc++` or `nvc`, with or
+without `-stdpar=gpu`, or `nvc++ -stdpar=gpu` with no `mem:` setting,
+which defaulted to managed there.
+
+| The array the lambda touches | Run |
 |---|---|
-| heap, allocated in a unit `nvc++ -stdpar=gpu -gpu=mem:managed` compiled | correct |
+| heap, allocated in a unit `nvc++ -stdpar=gpu -gpu=mem:managed` compiled (any `-std=`, C++17 included) | correct |
+| heap, allocated in a unit `nvc++ -stdpar=gpu` compiled with no `mem:` setting | correct |
+| heap, allocated in a unit `nvc++ -gpu=mem:managed` compiled, without `-stdpar` | correct |
 | heap, allocated in a C unit `nvc -gpu=mem:managed` compiled (`nvc` has no `-stdpar`) | correct |
-| on the stack (`double s[4096];`, `std::array`) | `terminate called after throwing an instance of 'thrust::...::system::system_error'` and a crash |
+| heap, allocated in a unit compiled by `nvc++` or `nvc` with neither `-stdpar=gpu` nor `-gpu=mem:managed` | `terminate called after throwing an instance of 'thrust::...::system::system_error'` and a crash |
+| heap, allocated in a unit compiled by `g++` or `gcc` (a prebuilt library included) | same crash |
+| on the stack (`double s[4096];`, `std::array`) | same crash |
 | global or `static` (`static double g[4096];`) | same crash |
-| heap, allocated in a unit compiled by `g++`, by `gcc`, or by `nvc++` / `nvc` without the managed flag (a prebuilt library) | same crash |
 
-That is why the GPU build compiles every project source with `nvc++
--stdpar=gpu` (C sources with `nvc`), with the same `-gpu=` flags (see
+The GPU build therefore compiles every project source with the NVHPC
+compiler and the same `-gpu=cc..,mem:<mode>` flags: C++ with `nvc++
+-stdpar=gpu`, C with `nvc` (see
 [build-integration.md](build-integration.md)).
 
 **Find every allocation before Phase 4c.** For each pointer the
@@ -351,6 +377,10 @@ Rules:
 - **Deferral.** When the platform check or step 3 leaves the host
   statements in the loop, append one line to `progress.json:notes`:
   `residency-deferred: {file}:{function}: <host statement, file:line, or "all calls">: <reason>`.
+  `{file}:{function}` names the translated function's original
+  (`src/physics/solver.cpp:compute_kernel`), never the caller that
+  holds the loop; the host statement's `file:line` names the caller's
+  file (`u = u_new, src/main.cpp:42`).
   That line is the next round's planning input: a Phase 2 refactor of
   the caller, or a change of memory mode or target.
 

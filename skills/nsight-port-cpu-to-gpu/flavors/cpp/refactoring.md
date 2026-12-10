@@ -93,11 +93,15 @@ For each task in `porting_plan.json["refactor_tasks"]`:
 4. **Run build verification** (build script must pass).
 5. **Run test verification** (run script must pass — behavior
    unchanged).
-6. **Git commit:**
+6. **Git commit**, staged by path: name every file this task changed or
+   created (sources, headers, the build file when step 3 added a
+   source to it), never `-A`, which would also commit untracked build
+   output and `run_stdout.txt`:
    ```bash
-   git add -A
+   git add -- src/physics/solver.cpp src/physics/solver.hpp src/physics/flux.cpp Makefile
    git commit -m "refactor: extract {new_func} from {old_func}"
    ```
+   with this task's files in place of the four shown.
 7. **Update the plan** if new functions were created:
    - **Orchestration + compute extraction** (cases 1–3): add the
      extracted compute function to `functions[]` if it is now the

@@ -22,12 +22,16 @@ Every flag below was taken from `nvc++ -help -stdpar`, `nvc++ -help
    the environment. The Makefile or CMakeLists pins everything else:
    `:=` in Make, see
    [The build system owns compiler choice](../../../references/verification-guide.md#the-build-system-owns-compiler-choice).
-3. **`nvc++` builds the whole GPU path** — on the GPU path `nvc++
-   -std=c++20 -stdpar=gpu` compiles every project C++ source
-   (originals, translated files, tests), `nvc` every C source, and
-   `nvc++ -stdpar=gpu` drives the link. Only allocations made in code
-   compiled that way are in managed memory
+3. **The NVHPC compilers build the whole GPU path** — on the GPU path
+   `nvc++ -stdpar=gpu` compiles every project C++ source (originals,
+   translated files, tests), `nvc` every C source, both with the same
+   `-gpu=cc..,mem:<mode>` flags, and `nvc++ -stdpar=gpu` drives the
+   link. Only heap data allocated in a unit the NVHPC compiler built
+   with managed memory in effect is in managed memory
    ([The managed-mode rule](patterns.md#the-managed-mode-rule)).
+   The originals keep the project's own `-std=`; only the sources under
+   a `stdpar/` directory (translated files, device utilities, tests)
+   get `-std=c++20`, which `<ranges>` needs.
 4. **Managed or unified only** — `MEMORY_MODE` is `managed` or
    `unified`; both patterns stop the build on any other value.
 5. **Scope accelerator flags** — `-stdpar=gpu`, `-gpu=...`,
@@ -55,10 +59,11 @@ HOST_STDPAR: <none, or the lines patterns.md "Parallel algorithms already in the
 NVCXX: <command -v nvc++>, version=<first line of nvc++ --version>
 CPU_CXX: <the project's compiler, flags and -std, unchanged on the CPU path>
 CPU_CC: <the project's C compiler and flags, or "no C sources">
-CXX_STD: c++20 on the GPU path (the project's own standard if it is newer)
+CXX_STD: <the project's own -std=, or "none">: every source on the CPU path, the originals on the GPU path
+STDPAR_STD: -std=c++20 for the sources under a stdpar/ directory on the GPU path (the project's own if it is newer)
 GPU_CC: <compute_cap from nvidia-smi, dot removed, e.g. 12.0 -> 120>
 MEMORY_MODE: <config.json:memory_mode, managed or unified> -> -gpu=cc<GPU_CC>,mem:<mode>
-GPU_FLAGS: -std=c++20 -stdpar=gpu -gpu=cc<GPU_CC>,mem:<mode> -Minfo=stdpar -DUSE_STDPAR
+GPU_FLAGS: -stdpar=gpu -gpu=cc<GPU_CC>,mem:<mode> -Minfo=stdpar -DUSE_STDPAR, plus CXX_STD or STDPAR_STD
 GPU_CFLAGS: -gpu=cc<GPU_CC>,mem:<mode> -DUSE_STDPAR
 BUILD_SYSTEM: make | cmake; how sources, tests and externals are listed
 AMBIENT_CC / AMBIENT_CXX: <values inherited from the shell, or "unset">
@@ -108,6 +113,19 @@ The `-gpu=ccXY` values `nvc++` 25.7 accepts are 35 50 60 61 70 75 80
 
 ## Make Patterns
 
+Before you replace an in-source Makefile, remove what the old build
+left in the source tree: from the source root, run the old Makefile's
+own clean target once (`make clean`), then list what is left:
+
+```bash
+git status --short --ignored | grep -v '^ M'
+```
+
+An old binary or object file still listed (`?? myproj`, `!! main.o`)
+is deleted with `rm -f <name>`; anything else listed stays. A project
+with no clean target goes straight to the listing. The new `clean`
+target below no longer knows the in-source names.
+
 Both build patterns put every object and binary under
 `$NSIGHT_AI_PORT_BUILD_DIR/cpu` and `/gpu`, outside the source files.
 When setup left `NSIGHT_AI_PORT_BUILD_DIR` out of
@@ -146,6 +164,9 @@ BUILD_ROOT := $(NSIGHT_AI_PORT_BUILD_DIR)
 ifeq ($(BUILD_ROOT),)
   $(error NSIGHT_AI_PORT_BUILD_DIR is unset: source .nsight-ai-port/env.sh first)
 endif
+# The project's own C++ standard: every source on the CPU path, the
+# originals on the GPU path. Empty when the project sets none.
+CXX_STD := -std=c++17
 
 ifeq ($(USE_STDPAR),1)
   CONFIG   := gpu
@@ -163,7 +184,10 @@ ifeq ($(USE_STDPAR),1)
     $(error Could not detect compute capability; pass GPU_CC=NN explicitly)
   endif
   GPUFLAGS := -gpu=cc$(GPU_CC),mem:$(MEMORY_MODE)
-  CXXFLAGS := -O2 -std=c++20 -stdpar=gpu $(GPUFLAGS) -Minfo=stdpar -DUSE_STDPAR
+  CXXFLAGS := -O2 -stdpar=gpu $(GPUFLAGS) -Minfo=stdpar -DUSE_STDPAR
+  # Sources under a stdpar/ directory need C++20 (<ranges>); write the
+  # project's own standard here instead when it is newer.
+  STDPAR_STD := -std=c++20
   CFLAGS   := -O2 $(GPUFLAGS) -DUSE_STDPAR
   LDFLAGS  := -stdpar=gpu $(GPUFLAGS)
 else
@@ -171,7 +195,8 @@ else
   # The project's own compilers, flags and standard, unchanged.
   CXX      := g++
   CC       := gcc
-  CXXFLAGS := -O2 -std=c++17
+  CXXFLAGS := -O2
+  STDPAR_STD := $(CXX_STD)
   CFLAGS   := -O2
   LDFLAGS  :=
 endif
@@ -214,7 +239,7 @@ $(BINDIR)/test_compute_kernel: \
 
 $(OBJDIR)/%.o: %.cpp $(HDRS)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(if $(findstring /stdpar/,/$<),$(STDPAR_STD),$(CXX_STD)) $(INCLUDES) -c $< -o $@
 
 $(OBJDIR)/%.o: %.c $(HDRS)
 	@mkdir -p $(dir $@)
@@ -238,8 +263,18 @@ clean:
   algorithms; `nvc` with the same `-gpu=` flags makes their
   allocations managed. A C function called from C++ needs `extern "C"`
   on its declaration in the C++ code.
-- The CPU path's `-std=` is the project's own; the GPU path's is
-  `-std=c++20`, or the project's own when that is newer.
+- `CXX_STD` is the project's own `-std=`, taken out of its
+  `CXXFLAGS`. The `%.cpp` rule gives a source whose path has a
+  `stdpar/` directory `STDPAR_STD` and every other source `CXX_STD`, so
+  the originals build on the GPU path in the project's standard, and a
+  code base that does not compile as C++20 still builds. Their
+  allocations are managed all the same: managed memory follows
+  `-gpu=mem:managed`, not `-std=`
+  ([The managed-mode rule](patterns.md#the-managed-mode-rule)).
+- A file under `stdpar/` that includes a project header which does not
+  compile as C++20 stops the GPU build. Stop there, show the errors to
+  the user, record them in `build_notes.txt` as `CXX20_BLOCKERS:
+  <header>: <first error line>`, and ask the user how to proceed.
 - Every object depends on the Makefile (in `HDRS`), so every edit to
   the Makefile rebuilds the configuration's tree on its next build.
 - `make` (the build script's call) builds the program **and** every
@@ -266,6 +301,12 @@ For each new `{function}` (Phase 4b), and each new device-utils test
 4. Confirm the original `{source}.cpp` is in `SRCS`: the test links it
    as the reference.
 
+CMake: add the translated source to the `target_sources` call (a
+device-utils test has none), the test's `add_executable` /
+`target_include_directories` / `target_link_libraries` lines, and each
+new source under `stdpar/` (translated file, test) to the
+`set_source_files_properties` list (see [CMake Patterns](#cmake-patterns)).
+
 The test binary lands at `$NSIGHT_AI_PORT_BUILD_DIR/gpu/test_{function}`
 on the GPU path and `$NSIGHT_AI_PORT_BUILD_DIR/cpu/test_{function}` on
 the CPU path.
@@ -277,8 +318,7 @@ build script configures the GPU directory with `nvc++` and `nvc` and
 passes `config.json:memory_mode` on every configure (see
 [Correctness and performance scripts](#correctness-and-performance-scripts));
 the CMakeLists checks both. Put this block **before** the first
-`add_library` / `add_executable`, and after any line of the project
-that sets `CMAKE_CXX_STANDARD`, so its settings reach every target:
+`add_library` / `add_executable`, so its settings reach every target:
 
 ```cmake
 option(USE_STDPAR "Build the C++ standard parallelism GPU path" OFF)
@@ -305,9 +345,6 @@ if(USE_STDPAR)
   if(NOT GPU_CC)
     message(FATAL_ERROR "Could not detect compute capability; pass -DGPU_CC=NN")
   endif()
-  if(NOT CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD LESS 20)
-    set(CMAKE_CXX_STANDARD 20)
-  endif()
   set(GPU_FLAGS -gpu=cc${GPU_CC},mem:${MEMORY_MODE})
   add_compile_definitions(USE_STDPAR)         # so #ifdef USE_STDPAR works
   add_compile_options(${GPU_FLAGS} "$<$<COMPILE_LANGUAGE:CXX>:-stdpar=gpu;-Minfo=stdpar>")
@@ -330,10 +367,25 @@ add_executable(test_compute_kernel
 target_include_directories(test_compute_kernel PRIVATE
   src/physics src/physics/stdpar stdpar/test)
 target_link_libraries(test_compute_kernel PRIVATE solver_lib)
+# Sources under a stdpar/ directory need C++20 (<ranges>); every other
+# source keeps the project's standard. List each translated source and
+# each test source here.
+if(USE_STDPAR AND (NOT CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD LESS 20))
+  set_source_files_properties(
+    src/physics/stdpar/compute_kernel_stdpar.cpp
+    src/physics/stdpar/test/test_compute_kernel/test_compute_kernel.cpp
+    PROPERTIES COMPILE_OPTIONS -std=c++20)
+endif()
 ```
 
 - The CMake option `-DUSE_STDPAR=ON` does not define the C++ macro by
   itself; `add_compile_definitions(USE_STDPAR)` does.
+- The `-std=c++20` source option comes after the target's own
+  standard flag on the compile line (CMake 3.28 writes `--c++17
+  --gnu_extensions` for `nvc++`), and `nvc++` takes the last one. Call
+  `set_source_files_properties` in the same `CMakeLists.txt` that
+  creates the targets using those sources. A file under `stdpar/` whose
+  project headers do not compile as C++20: see the Make notes above.
 - A project with C sources names C in `project(... C CXX)`; the C check
   above then requires `nvc` on the GPU path, and C files get the
   `-gpu=` flags without `-stdpar`. Without C sources it never fires.
@@ -377,14 +429,28 @@ Apply the wiring to **both** build scripts and **every** run script.
   cmake --build "$NSIGHT_AI_PORT_BUILD_DIR/$CONFIG" -j
   ```
 - **Run scripts** run the binary of the configuration that was built.
-  When the build moves out of the source tree, change the program
-  invocation in `run_correctness.sh` and every `run_performance*.sh`
-  to:
+  When the build moves out of the source tree, add this line before the
+  program invocation in `run_correctness.sh` and in every
+  `run_performance*.sh`:
   ```bash
   if [ "${USE_STDPAR:-0}" = "1" ]; then CONFIG=gpu; else CONFIG=cpu; fi
-  "$NSIGHT_AI_PORT_BUILD_DIR/$CONFIG/myproj" > run_stdout.txt
   ```
-  with the project's program name and arguments in place of `myproj`.
+  and replace only the program path in that invocation (`./myproj`)
+  with `"$NSIGHT_AI_PORT_BUILD_DIR/$CONFIG/myproj"`, the project's
+  program name in place of `myproj`. The arguments and redirections on
+  that line stay as the script has them: `run_correctness.sh` writes
+  `run_stdout.txt`, which its comparison reads; a
+  `run_performance*.sh` keeps its own redirection, or none, so its
+  output goes where it went before and never into `run_stdout.txt`.
+  For example, `./myproj 128 > run_stdout.txt` in `run_correctness.sh`
+  becomes
+  ```bash
+  "$NSIGHT_AI_PORT_BUILD_DIR/$CONFIG/myproj" 128 > run_stdout.txt
+  ```
+  and `./myproj 32768` in `run_performance.sh` becomes
+  ```bash
+  "$NSIGHT_AI_PORT_BUILD_DIR/$CONFIG/myproj" 32768
+  ```
 - Commit the build-file and script change on its own
   (`git add -- Makefile .nsight-ai-port`), after the CPU build and run
   pass with it.
@@ -395,21 +461,42 @@ Apply the wiring to **both** build scripts and **every** run script.
 ## Verify the build did what you asked
 
 After the first build of each configuration, confirm it rather than
-trusting exit code 0:
+trusting exit code 0. First write the GPU path's commands to a file,
+from the source root, with the line for the project's build system:
 
 ```bash
-# Which compilers would run on the GPU path? Expect nvc++ (and nvc with C sources) only.
-make -n -B USE_STDPAR=1 2>&1 | awk '$1 ~ /^(nvc\+\+|nvc|g\+\+|gcc|c\+\+|cc|clang\+\+|clang)$/ {print $1}' | sort | uniq -c
-# Did the guard and the stdpar flag reach every C++ compile?
-make -n -B USE_STDPAR=1 2>&1 | grep -c -- -DUSE_STDPAR      # expect > 0
-make -n -B USE_STDPAR=1 2>&1 | grep '^nvc++ ' | grep -vc -- '-stdpar=gpu'   # expect 0
+source .nsight-ai-port/env.sh
+C="$NSIGHT_AI_PORT_BUILD_DIR/gpu/build_commands.txt"
+# Make: prints every command of the GPU path and builds nothing.
+make -n -B USE_STDPAR=1 > "$C" 2>&1
+```
+
+```bash
+source .nsight-ai-port/env.sh
+C="$NSIGHT_AI_PORT_BUILD_DIR/gpu/build_commands.txt"
+# CMake: rebuilds the GPU tree from scratch and prints every command.
+cmake --build "$NSIGHT_AI_PORT_BUILD_DIR/gpu" --clean-first -v > "$C" 2>&1
+```
+
+Then, for both:
+
+```bash
+# Which compilers run on the GPU path? Expect nvc++ (and nvc with C sources) only.
+awk '{for (i = 1; i <= NF; i++) if (i == 1 || $(i-1) == "&&") {c = $i; sub(/.*\//, "", c); if (c ~ /^(nvc\+\+|nvc|g\+\+|gcc|c\+\+|cc|clang\+\+|clang)$/) print c}}' "$C" | sort | uniq -c
+# Did the guard reach the compiles, and -stdpar=gpu every nvc++ command?
+grep -c -- -DUSE_STDPAR "$C"                                         # expect > 0
+grep -E '(^|[ /])nvc\+\+ ' "$C" | grep -vc -- '-stdpar=gpu'          # expect 0
 
 # Did objects land in the configuration's tree?
 find "$NSIGHT_AI_PORT_BUILD_DIR" -name '*.o' -newermt '-5 minutes' | head
 ```
 
-`make -n -B` only prints the commands; it rebuilds nothing. That the
-GPU code runs is Phase 4d's launch count, never this check.
+A compiler other than `nvc++` and `nvc` in the first count, or a
+second count above `0`, is a wiring defect: a source or a link that
+misses the GPU flags. Find it in `$C` and fix the build file (CMake:
+the block of [CMake Patterns](#cmake-patterns) placed after a target,
+or a target outside its scope). That the GPU code runs is Phase 4d's
+launch count, never this check.
 
 ## Memory modes
 
@@ -418,13 +505,14 @@ it from `config.json`) must equal `config.json:memory_mode`.
 
 | `memory_mode` | `-gpu=` | Code (see [patterns.md](patterns.md)) | Verified (HPC SDK 25.7, WSL 2) |
 |---------------|---------|-----------------------|----------|
-| `managed` | `ccNN,mem:managed` | heap data in `-stdpar` units | yes (stub: hand port only) |
+| `managed` | `ccNN,mem:managed` | heap data allocated in units the NVHPC compiler built with managed memory in effect | yes (stub: hand port only) |
 | `unified` | `ccNN,mem:unified` | the same | no: on WSL 2 the binary builds, then stops at start-up |
 | `separate` | never written | not available for stdpar | the build patterns stop with an error |
 
-- `managed` covers allocations made in code compiled `nvc++
-  -stdpar=gpu -gpu=mem:managed` or `nvc -gpu=mem:managed`. A buffer
-  from a `g++`-built library is ordinary host memory, and a lambda that
+- `managed` covers heap data allocated in a unit the NVHPC compiler
+  built with managed memory in effect (here: `nvc++ -stdpar=gpu
+  -gpu=mem:managed`, `nvc -gpu=mem:managed`). A buffer from a
+  `g++`-built library is ordinary host memory, and a lambda that
   touches it crashes the program. Allocate such a buffer in project
   code, or record it in `build_notes.txt` and tell the user.
 - `unified` needs HMM or a coherent platform (Grace Hopper). Where the

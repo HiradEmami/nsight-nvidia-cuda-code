@@ -74,6 +74,19 @@ The `-gpu=ccXY` values `nvc++` 25.7 accepts are 35 50 60 61 70 75 80
 
 ## Make Patterns
 
+Before you replace an in-source Makefile, remove what the old build
+left in the source tree: from the source root, run the old Makefile's
+own clean target once (`make clean`), then list what is left:
+
+```bash
+git status --short --ignored | grep -v '^ M'
+```
+
+An old binary or object file still listed (`?? myproj`, `!! main.o`)
+is deleted with `rm -f <name>`; anything else listed stays. A project
+with no clean target goes straight to the listing. The new `clean`
+target below no longer knows the in-source names.
+
 Both build patterns put every object and binary under
 `$NSIGHT_AI_PORT_BUILD_DIR/cpu` and `/gpu`, outside the source files.
 When setup left `NSIGHT_AI_PORT_BUILD_DIR` out of
@@ -325,14 +338,28 @@ Apply the wiring to **both** build scripts and **every** run script.
   cmake --build "$NSIGHT_AI_PORT_BUILD_DIR/$CONFIG" -j
   ```
 - **Run scripts** run the binary of the configuration that was built.
-  When the build moves out of the source tree, change the program
-  invocation in `run_correctness.sh` and every `run_performance*.sh`
-  to:
+  When the build moves out of the source tree, add this line before the
+  program invocation in `run_correctness.sh` and in every
+  `run_performance*.sh`:
   ```bash
   if [ "${USE_OPENACC:-0}" = "1" ]; then CONFIG=gpu; else CONFIG=cpu; fi
-  "$NSIGHT_AI_PORT_BUILD_DIR/$CONFIG/myproj" > run_stdout.txt
   ```
-  with the project's program name and arguments in place of `myproj`.
+  and replace only the program path in that invocation (`./myproj`)
+  with `"$NSIGHT_AI_PORT_BUILD_DIR/$CONFIG/myproj"`, the project's
+  program name in place of `myproj`. The arguments and redirections on
+  that line stay as the script has them: `run_correctness.sh` writes
+  `run_stdout.txt`, which its comparison reads; a
+  `run_performance*.sh` keeps its own redirection, or none, so its
+  output goes where it went before and never into `run_stdout.txt`.
+  For example, `./myproj 128 > run_stdout.txt` in `run_correctness.sh`
+  becomes
+  ```bash
+  "$NSIGHT_AI_PORT_BUILD_DIR/$CONFIG/myproj" 128 > run_stdout.txt
+  ```
+  and `./myproj 32768` in `run_performance.sh` becomes
+  ```bash
+  "$NSIGHT_AI_PORT_BUILD_DIR/$CONFIG/myproj" 32768
+  ```
 - Commit the build-file and script change on its own
   (`git add -- Makefile .nsight-ai-port`), after the CPU build and run
   pass with it.
@@ -347,8 +374,12 @@ trusting exit code 0:
 
 ```bash
 # Which compiler ran, and did the guard reach it? (GPU path)
+# Make:
 make -n USE_OPENACC=1 2>&1 | grep -E 'nvc\+\+|g\+\+' | head
 make -n USE_OPENACC=1 2>&1 | grep -c -- -DUSE_OPENACC     # expect > 0
+# CMake, instead (rebuilds the GPU tree from scratch and prints every command):
+cmake --build "$NSIGHT_AI_PORT_BUILD_DIR/gpu" --clean-first -v 2>&1 | grep -E 'nvc\+\+|g\+\+' | head
+cmake --build "$NSIGHT_AI_PORT_BUILD_DIR/gpu" --clean-first -v 2>&1 | grep -c -- -DUSE_OPENACC     # expect > 0
 
 # Did objects land in the configuration's tree?
 find "$NSIGHT_AI_PORT_BUILD_DIR" -name '*.o' -newermt '-5 minutes' | head

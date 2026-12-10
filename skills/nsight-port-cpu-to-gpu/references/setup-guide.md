@@ -408,13 +408,15 @@ correctness configurations need two different *builds*, and every later
 round pays that cost. Promoting it to a command-line argument or
 environment variable lets one build serve both — a small refactor at setup
 that removes a recurring tax. Propose it when you find a compile-time
-size. Once the user approves, keep this order: capture the golden
-reference from the untouched program first (see "Golden references"
-below); then make the change, with the shipped value as the default, so
-a run without the new setting behaves as before; re-run the correctness
-gate against that gold; then commit the change on its own, staged by
-path (`git commit -m "setup: make <size> a runtime setting"`), before
-the [Baseline Test](#baseline-test).
+size, and record the user's answer in the problem's `notes`. The
+change itself waits until the interview is over and the correctness
+scripts (Q6) and their gold (see "Golden references" below) exist; it
+is made before the [Baseline Test](#baseline-test), in this order:
+capture the golden reference from the untouched program first; then
+make the change, with the shipped value as the default, so a run
+without the new setting behaves as before; re-run the correctness gate
+against that gold; then commit the change on its own, staged by path
+(`git commit -m "setup: make <size> a runtime setting"`).
 
 Record the measured wall time in `notes` either way. Round 0
 re-checks profileability (see
@@ -488,8 +490,7 @@ Default: `USE_{FRAMEWORK}` (e.g. `USE_OPENACC`, `USE_CUDA`).
 
 Read `supports_memory_mode` in the flavor manifest:
 
-- `true` (fortran-openacc, fortran-openmp, cpp-kokkos, cpp-cuda,
-  cpp-openacc, and cpp-openmp today): ask the question below.
+- `true`: ask the question below.
 - `false`: the pack runs in `managed` or `unified` memory only, never
   in `separate`; its manifest's `memory_note` says so. Ask the question
   below without choice 2 (Explicit), and quote the `memory_note`. When
@@ -513,12 +514,15 @@ Read `supports_memory_mode` in the flavor manifest:
 >    unified_shared_memory` (Fortran), `-gpu=mem:managed` only
 >    (C/C++). Kokkos: `Kokkos::SharedSpace`
 >    Views (Kokkos 4). CUDA: `cudaMallocManaged` (no
->    `cudaMemcpy`). Standard parallelism (stdpar):
->    `-gpu=mem:managed`; every array the GPU touches is a heap
->    allocation made in code compiled with `-stdpar`. Requires
+>    `cudaMemcpy`). Requires
 >    rewriting allocation sites — in a mixed-language build that means the **caller's** allocations
 >    too (e.g. a Fortran `cudaMallocManaged` + `c_f_pointer`
->    shim), not just the translated kernels.
+>    shim), not just the translated kernels. Standard parallelism
+>    (stdpar) rewrites no allocation site: `-gpu=mem:managed`, and
+>    every array the GPU touches must be heap data allocated in code
+>    the NVHPC compiler built with managed memory in effect (stack
+>    data, global data and heap data from another compiler are not
+>    managed).
 > 2. **Explicit** — Discrete GPU memory. You control
 >    data movement explicitly, hoisted to the widest stable
 >    scope (never per-kernel on hot paths). OpenACC: `!$acc
@@ -726,8 +730,8 @@ loop" in `flavors/cpp/openmp/patterns.md`. See
 
 | `memory_mode` | nvc++ flags | Code in GPU files |
 |---------------|-------------|-------------------|
-| `managed` | `-std=c++20 -stdpar=gpu -gpu=ccNN,mem:managed` | Parallel algorithms only; every array a lambda touches is heap data allocated in a `-stdpar` unit (patterns.md); `nvc++` compiles every project source |
-| `unified` | `-std=c++20 -stdpar=gpu -gpu=ccNN,mem:unified` | The same (coherent HW required) |
+| `managed` | `-stdpar=gpu -gpu=ccNN,mem:managed` (`-std=c++20` on the files under `stdpar/`) | Parallel algorithms only; every array a lambda touches is heap data allocated in a unit the NVHPC compiler built with managed memory in effect (patterns.md); `nvc++` / `nvc` compile every project source |
+| `unified` | `-stdpar=gpu -gpu=ccNN,mem:unified` (the same) | The same (coherent HW required) |
 | `separate` | none: Q8 never records it, and the pack's build patterns stop on it | — |
 
 A call inside a loop follows "Calls inside a loop" in

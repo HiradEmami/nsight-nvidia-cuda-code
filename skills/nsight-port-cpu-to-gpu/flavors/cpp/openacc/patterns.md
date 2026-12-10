@@ -356,6 +356,10 @@ Rules:
   unable to stay on the device, append one line to
   `progress.json:notes`:
   `residency-deferred: {file}:{function}: <host statement, file:line, or "all calls">: <reason>`.
+  `{file}:{function}` names the translated function's original
+  (`src/physics/solver.cpp:compute_kernel`), never the caller that
+  holds the loop; the host statement's `file:line` names the caller's
+  file (`u = u_new, src/main.cpp:42`).
   That line is the next round's planning input: a Phase 2 refactor of
   the caller, or a change of memory mode.
 

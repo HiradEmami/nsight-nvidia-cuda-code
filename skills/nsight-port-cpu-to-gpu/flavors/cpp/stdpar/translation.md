@@ -5,8 +5,9 @@ reads this file for **Phase 4** (per-function translation). Phase 3
 device utilities live in [device-utils.md](device-utils.md).
 
 Translated code lives under `{parent}/stdpar/`. GPU builds use
-`USE_STDPAR=1`, which the build turns into `nvc++ -std=c++20
--stdpar=gpu`, `-gpu=ccNN,mem:{memory_mode}` and `-DUSE_STDPAR`. See
+`USE_STDPAR=1`, which the build turns into `nvc++ -stdpar=gpu`,
+`-gpu=ccNN,mem:{memory_mode}` and `-DUSE_STDPAR` (and `-std=c++20` for
+the files under `stdpar/`). See
 [patterns.md](patterns.md) for the algorithms, the lambda rules and
 the memory rule, and [build-integration.md](build-integration.md) for
 the build wiring.
@@ -436,7 +437,7 @@ the parallel algorithms and device-utility calls directly, with no
      'thrust::...::system::system_error'` and a crash (a `[&]` capture,
      a container, `this` or a member in a lambda, a function pointer or
      virtual call, or an array on the stack, global, or allocated
-     outside a `-stdpar` unit); `Undefined reference to '<mangled
+     in a unit built without managed memory in effect); `Undefined reference to '<mangled
      name>'` at link (a helper defined in another file: make it an
      `inline` device utility); a `std::views` error (the file was not
      compiled with `-std=c++20`).
@@ -566,12 +567,19 @@ else
 fi
 ```
 
-The first run must print `exit 0`, the marker count `1`, a launch count
+The first run must print `exit 0`, the marker count `1` (under MPI, see
+below), a launch count
 of `1` or more, `VERIFICATION PASSED` for every label and `TEST PASSED`.
 
-- A marker count above `1` means the translated body printed it more
-  than once: its `static` flag is missing, or several processes ran it
-  (MPI ranks: use the rank-0 form). Fix the marker.
+- A marker count above `1`, in a single-process run: the translated
+  body's `static` flag is missing; fix the marker. Under MPI, the
+  verification guide's
+  [GPU Execution Marker](../../../references/verification-guide.md#gpu-execution-marker)
+  decides: with the rank-0 form the count is `1`; when the translated
+  body has no access to a rank it prints unconditionally, and the
+  expected count is the number of ranks the run started. Record which
+  case applies in `progress.json:notes` (`marker: one line per rank, N
+  ranks`) and expect that count here and in Phase 4e.
 - A launch count of `0`: run the verify block once more. `nsys` under
   WSL 2 now and then records no CUDA calls for a run (1 run in 12 to 24
   on the test machine). A second `0` fails the phase. The launch count
@@ -703,7 +711,8 @@ Then the sanitizer check of Phase 4d, unless `progress.json:notes`
 already records `sanitizer: not run` for this machine.
 
 Step 4 must print `exit 0` (the run script's gold comparison passed), a
-marker count of `1` and a launch count of `1` or more. Marker `0`: the
+marker count of `1` (under MPI, the count Phase 4d expects) and a
+launch count of `1` or more. Marker `0`: the
 GPU path did not execute: `-DUSE_STDPAR` did not reach the file with
 the call site, or the run script ran the CPU binary (see the
 verification guide). Marker above `1`: see Phase 4d. Marker `1` with
