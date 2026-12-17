@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""stop-adversary — frontmatter Stop hook for the adversary role.
+
+Owns the adversary's outcome resolution; shared plumbing is run_hook. A known verdict
+discharges adversary_required: PASS/FLAG accept the candidate onto HEAD (under an intent
+whose FLAG goes to the operator, FLAG holds it instead), REJECT discards it, REVERIFY sends
+the candidate back to verify (the verification was inadequate — the candidate is untouched,
+only re-measured). UNKNOWN leaves it open. The record's optional `findings` are validated
+here and folded into the findings ledger (fold_frontier's `findings`).
+"""
+from _nsight_fold import ADVERSARY_VERDICTS, FINDING_TYPES, LOOP_ROLES
+from _nsight_hooklib import run_hook
+
+# Findings are injected into later roles, so each stays short and one record carries few.
+MAX_FINDING_TEXT = 500
+MAX_FINDING_REF = 200
+MAX_FINDINGS_PER_RECORD = 5
+
+
+def _finding(f):
+    """A valid finding (new or citation) normalized for the log, or None. New findings need a
+    known type and non-empty text; unknown roles are dropped, and none left means all roles."""
+    if not isinstance(f, dict):
+        return None
+    if isinstance(f.get('cite'), str) and f['cite'].strip():
+        return {'cite': f['cite'].strip().upper()}
+    text = f.get('text')
+    if f.get('type') not in FINDING_TYPES or not isinstance(text, str) or not text.strip():
+        return None
+    out = {'type': f['type'], 'text': text.strip()[:MAX_FINDING_TEXT]}
+    roles = f.get('roles')
+    roles = [r for r in roles if r in LOOP_ROLES] if isinstance(roles, list) else []
+    if roles:
+        out['roles'] = roles
+    for k in ('witness', 'exemplar'):
+        if isinstance(f.get(k), str) and f[k].strip():
+            out[k] = f[k].strip()[:MAX_FINDING_REF]
+    return out
+
+
+def resolve(rec):
+    verdict = rec.get('verdict') if rec else None
+    if verdict not in ADVERSARY_VERDICTS:
+        verdict = 'UNKNOWN'
+    out, summary = {'verdict': verdict}, []
+    raw = rec.get('findings') if rec else None
+    findings = ([g for g in map(_finding, raw) if g][:MAX_FINDINGS_PER_RECORD]
+                if isinstance(raw, list) else [])
+    if findings:
+        out['findings'] = findings
+        for g in findings:
+            summary.append(f"    cites {g['cite']}" if 'cite' in g
+                           else f"    finding [{g['type']}]: {g['text']}")
+    return out, summary
+
+
+if __name__ == '__main__':
+    run_hook('adversary', resolve)

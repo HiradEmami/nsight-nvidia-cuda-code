@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Clones and installs a session into $HOME/.nsight-sessions/<name>/.
+# Runs as the operator.
+# Usage: nsight-session-install <source-repo> <session-name> [<git-email>] [<git-name>] [<base-ref>]
+# Exits 2 on name collision.
+set -euo pipefail
+
+SESSIONS="${NSIGHT_SESSIONS:-$HOME/.nsight-sessions}"
+NSIGHT_HOME="${NSIGHT_HOME:-$HOME/.nsight}"
+
+SOURCE_PATH="${1:?Usage: nsight-session-install <source-repo> <session-name>}"
+NAME="${2:?}"
+GIT_EMAIL="${3:-}"
+GIT_NAME="${4:-}"
+BASE_REF="${5:-}"   # branch/tag to clone; empty → source's current HEAD
+
+"$(dirname "$(realpath "$0")")/nsight-hostrec" check-name "$NAME" || exit 1
+
+DEST="$SESSIONS/$NAME"
+HOST_DIR="$NSIGHT_HOME/sessions/$NAME"
+
+# mkdir claims the name: of two installs racing on it, one makes DEST and the other stops here.
+mkdir -p "$SESSIONS"
+if [ -e "$HOST_DIR" ] || [ -L "$HOST_DIR" ] || ! mkdir "$DEST" 2>/dev/null; then  # nsight-lint: ok claims a new name; refuses what is there
+    echo "nsight-session-install: session '$NAME' already exists" >&2
+    exit 2
+fi
+
+# Clone directly to final destination (git clones into an empty directory).
+# --no-hardlinks forces a full copy rather than hardlinks; sessions need
+# to be independent of the source repo and hardlinks can fail on some
+# systems (fs.protected_hardlinks, cross-device, restrictive permissions).
+# --dissociate also copies objects borrowed by the source through alternates;
+# those host paths may not exist inside the session's container.
+# --branch selects the base ref when given; omitted → the source's current HEAD.
+git clone --no-hardlinks --dissociate ${BASE_REF:+--branch "$BASE_REF"} "$SOURCE_PATH" "$DEST" 2>&1 | sed 's/^/  /'
+git -C "$DEST" submodule deinit --all 2>/dev/null || true
+git -C "$DEST" checkout -b "nsight/$NAME" --
+
+# nsight keeps the session's state in .nsight/ and writes it below (mkdir -p would follow a
+# symlink there): a source that tracks .nsight itself cannot be a session's.
+if [ -e "$DEST/.nsight" ] || [ -L "$DEST/.nsight" ]; then
+    echo "nsight-session-install: the source repository tracks .nsight, where nsight keeps a session's state; it cannot be a session's source" >&2
+    rm -rf "$DEST"  # nsight-lint: ok our own fresh clone; rm never follows a symlink
+    exit 1
+fi
+
+# Write session metadata. `base` records what the session branched FROM: the
+# explicit --branch ref, or (when omitted) the source HEAD git actually cloned —
+# the branch name if the source was on one, else its short commit.
+BASE="$BASE_REF"
+if [ -z "$BASE" ]; then
+    BASE=$(git -C "$SOURCE_PATH" symbolic-ref --short -q HEAD \
+           || git -C "$SOURCE_PATH" rev-parse --short HEAD 2>/dev/null || echo "")
+fi
+# Scaffold the .nsight/ tree up front so agents and hooks write into paths that
+# already exist.
+#   context/    subagent handoff notes (current-proposal, adversary-notes, verify-analysis)
+#   artifacts/  step-indexed profiler artifacts (the sweep hook also creates it)
+#   summaries/  per-pass report copies (likewise)
+mkdir -p "$DEST/.nsight" "$DEST/.nsight/context" "$DEST/.nsight/artifacts" "$DEST/.nsight/summaries"  # nsight-lint: ok fresh clone
+# The session's metadata lives on the host, outside the clone the agent writes; every launch
+# mounts it read-only at .nsight/host.json.
+mkdir -p "$HOST_DIR"
+"$(dirname "$(realpath "$0")")/nsight-hostrec" init "$NAME" "$SOURCE_PATH" "$BASE"
+
+# ALL agent/session state lives under `.nsight/` (event log, reports, profiler artifacts,
+# session config, goal, metadata). Excluding it keeps it out of every commit, so
+# `nsight session accept` fetches only the code changes the agent committed.
+printf '.nsight/\n' >> "$DEST/.git/info/exclude"  # nsight-lint: ok the fresh clone, before any agent ran
+
+# Set git identity for this clone
+if [ -n "$GIT_EMAIL" ]; then
+    git -C "$DEST" config user.email "$GIT_EMAIL"
+fi
+if [ -n "$GIT_NAME" ]; then
+    git -C "$DEST" config user.name "$GIT_NAME"
+fi

@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+description = "Any SMTP server that takes STARTTLS on port 587 (give --host)"
+host = "localhost"
+port = 587
+security = "starttls"

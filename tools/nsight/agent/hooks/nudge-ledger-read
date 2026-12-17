@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""PreToolUse hook (Claude: Read, Bash, Grep) and PostToolUse hook (Codex: Bash) — when the
+orchestrator reads the raw event ledger (.nsight/events.jsonl), let the call through and tell it,
+beside the result, where the workflow state is.
+
+A nudge: not a guard and not a security measure. It is for a well-meaning orchestrator that reads
+the ledger for its workflow instead of running nsight-frontier. The ledger never held the frontier
+(the open obligations are folded from it), and nsight-frontier also prints status the ledger does
+not show, such as the cost budget banner. It is no boundary: an agent can read the file by other
+means, and every such read passes.
+
+It nudges a Read of .nsight/events.jsonl, a Grep on it (or on .nsight with a glob naming it), and a Bash
+command that names events.jsonl other than to check or list it (test -f/-e, [ -f … ], ls,
+stat: the orchestrator checks whether the file exists). Only the main thread's calls are
+nudged (a payload with no agent_id), every time: it keeps no state. Codex's payload never carries
+agent_id, so every Codex shell call is judged as the main thread's.
+
+Under Claude Code it runs before the call (PreToolUse) and answers allow with the nudge as
+additionalContext. Codex does not deliver a PreToolUse hook's additionalContext to the model; it
+delivers a PostToolUse hook's. So under Codex it runs after the shell call (PostToolUse, Bash:
+Codex has no Read or Grep, files are read through the shell) and answers with the nudge alone,
+no decision. Registered in settings.json and agent/codex/config.toml. It never refuses a call:
+any error prints nothing and the call runs.
+"""
+import json
+import re
+
+from _nsight_hookio import emit_context, hook_payload
+
+LEDGER = re.compile(r'(^|/)\.nsight/events\.jsonl$')
+NSIGHT_DIR = re.compile(r'(^|/)\.nsight/?$')
+NAMED = re.compile(r'events\.jsonl')
+SEGMENTS = re.compile(r'&&|\|\||[;|\n]')
+LEADING = {'if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', '('}
+CHECKS = {'test', '[', '[[', 'ls', 'stat'}
+
+NUDGE = ('.nsight/events.jsonl is the raw event ledger: it does not hold the workflow state (the '
+         'open obligations are derived from it, and the cost budget status is not in it). '
+         'Run nsight-frontier to see what to do next, nsight-summary for the session, render-trace for '
+         'the workflow trace.')
+
+
+def reads_ledger(command):
+    """Whether a shell command names events.jsonl other than to check or list it."""
+    for segment in SEGMENTS.split(command):
+        if not NAMED.search(segment):
+            continue
+        words = segment.split()
+        while words and words[0] in LEADING:
+            words.pop(0)
+        if not words or words[0] not in CHECKS:
+            return True
+    return False
+
+
+def nudged(payload):
+    if payload.get('agent_id'):
+        return False
+    tool, tool_input = payload.get('tool_name'), payload.get('tool_input')
+    if not isinstance(tool_input, dict):
+        return False
+    if payload.get('hook_event_name') == 'PostToolUse' and tool != 'Bash':
+        return False
+    if tool == 'Read':
+        return bool(LEDGER.search(str(tool_input.get('file_path') or '')))
+    if tool == 'Grep':
+        path, glob = str(tool_input.get('path') or ''), str(tool_input.get('glob') or '')
+        return bool(LEDGER.search(path) or (NAMED.search(glob) and NSIGHT_DIR.search(path)))
+    if tool == 'Bash':
+        command = tool_input.get('command')
+        return isinstance(command, str) and reads_ledger(command)
+    return False
+
+
+def main():
+    payload = hook_payload()
+    if not nudged(payload):
+        return
+    if payload.get('hook_event_name') == 'PostToolUse':
+        emit_context(payload, 'PostToolUse', [NUDGE])
+        return
+    print(json.dumps({'hookSpecificOutput': {
+        'hookEventName': 'PreToolUse',
+        'permissionDecision': 'allow',
+        'additionalContext': NUDGE,
+    }}))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        pass  # never blocks

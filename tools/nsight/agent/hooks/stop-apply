@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""stop-apply — frontmatter Stop hook for the apply role.
+
+Owns apply's outcome resolution; shared plumbing is run_hook. committed/reset discharges
+apply_required; unresolved leaves it open. committed opens verify_required (the pairing
+slot — the commit is NOT yet an accepted checkpoint; an independent verify must write the
+verification record first). The commit is the reversibility handle only. reset opens
+propose_required: nothing was committed, so the loop continues from the same checkpoint.
+
+Only a baseline or harden cycle changes the gate's files: a commit of any other cycle that
+touches one sends apply back once to undo it (check).
+"""
+import re
+import shlex
+
+import _nsight_session_config as session_config
+from _nsight_fold import fold_frontier, read_events
+from _nsight_hooklib import git_output, run_hook
+
+# The intents whose commits may change the gate.
+GATE_INTENTS = ('baseline', 'harden')
+
+
+def resolve(rec):
+    outcome = rec.get('outcome') if rec else None
+    if outcome not in ('committed', 'reset'):
+        outcome = 'unresolved'
+    event_outcome = {'outcome': outcome}
+    if rec and rec.get('commit'):
+        event_outcome['commit'] = rec['commit']
+    summary = [f'    outcome: {outcome}'] + (
+        [f'    commit: {rec["commit"]}'] if rec and rec.get('commit') else [])
+    return event_outcome, summary
+
+
+def _named_files(text, tracked):
+    """The tracked files a command or script names."""
+    try:
+        words = shlex.split(text, comments=True)
+    except ValueError:
+        words = text.split()
+    words += re.findall(r'[\w./-]+', text)
+    names = {w[2:] if w.startswith('./') else w for w in words}
+    return names & tracked
+
+
+def gate_files(root, events, folded):
+    """The gate's files: the tracked files commands.gate names, the tracked files those name,
+    and every file a harden commit of the session (`events`, folded as `folded`) changed."""
+    tracked = set((git_output(root, 'ls-files') or '').splitlines())
+    try:
+        gate = session_config.read_config(root).get('commands.gate') or ''
+    except session_config.ConfigError:
+        gate = ''
+    files = _named_files(gate, tracked)
+    for f in list(files):
+        try:
+            files |= _named_files((root / f).read_text(errors='replace'), tracked)
+        except OSError:
+            pass
+    cycles, intents = folded['event_cycles'], folded['cycle_intents']
+    for ev in events:
+        outcome = ev.get('outcome') or {}
+        if (ev['role'] == 'apply' and outcome.get('outcome') == 'committed'
+                and outcome.get('commit')
+                and intents.get(cycles.get(ev.get('id'))) == 'harden'):
+            files |= set((git_output(root, 'diff-tree', '--no-commit-id', '--name-only', '-r',
+                                     outcome['commit']) or '').splitlines())
+    return files
+
+
+def check(rec, session_root, artifact_dir):
+    """A commit outside a baseline or harden cycle that changes the gate's files."""
+    if rec.get('outcome') != 'committed' or not rec.get('commit'):
+        return None
+    events = read_events(session_root)
+    folded = fold_frontier(events)
+    floor = (folded.get('last_checkpoint') or {}).get('commit')
+    intent = folded.get('cycle_intent')
+    if not intent or intent in GATE_INTENTS or not floor:
+        return None
+    # The commit apply started from: the last one accepted above the floor (a kept harden or
+    # refactor), else the floor. A diff from the floor would charge a kept commit's changes
+    # to this one.
+    kept = folded.get('kept') or []
+    base = kept[-1]['commit'] if kept else floor
+    changed = set((git_output(session_root, 'diff', '--name-only', base, rec['commit'])
+                   or '').splitlines())
+    touched = sorted(changed & gate_files(session_root, events, folded))
+    if not touched:
+        return None
+    return ('This is a%s %s cycle, and your commit %s changes the gate: %s. Only a harden '
+            'cycle changes the gate. Restore those files to %s, the commit this cycle started '
+            'from (git checkout %s -- <file>), commit again, and report that commit; or reset '
+            'if the change needs them.' % ('n' if intent[0] in 'aeiou' else '', intent,
+                                           rec['commit'], ', '.join(touched), base, base))
+
+
+if __name__ == '__main__':
+    run_hook('apply', resolve, check)

@@ -1,0 +1,91 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# The run phase: the command (spec/argv, NUL-separated) in each side's tree, for each round.
+# spec/sides has one "<side> <key>" per line; the command runs in /nsight/builds/<key>, sides in
+# order on odd rounds and in reverse on even ones. NSIGHT_OUT is where it leaves its results:
+# /nsight/out with one side and one round, else /nsight/out/<side>/r<round>. Each run's log, exit code
+# and seconds go to <record>/runs/<side>/r<round>/{log,rc,seconds}, the log cut to its tail of
+# spec/log_bytes (common.sh: trim_log). With spec/stop_s, the runs
+# have that many seconds from the start of this script: a command still running then is sent
+# TERM, and KILL_AFTER_S later KILL (`timeout`, its exit code 124 or 137), the runs after it do
+# not run, <record>/time_limit holds stop_s, and only the record stays in /nsight/out. Then, when
+# the results hold more than spec/limit_bytes, the largest files go (never one under .nsight-job)
+# and <record>/omitted lists them ("<bytes> <path>", path relative to /nsight/out). Exits 0 once
+# every run is recorded.
+set -u
+KILL_AFTER_S=5
+. "$(dirname "$0")/common.sh"
+setup_env
+mkdir -p "$RECORD" || exit 92
+if command -v ccache >/dev/null 2>&1; then ccache -z >/dev/null 2>&1 || true; fi
+
+argv=()
+while IFS= read -r -d '' a; do argv+=("$a"); done < "$SPEC/argv"
+sides=(); keys=()
+while read -r side key; do
+    [ -n "$side" ] || continue
+    sides+=("$side"); keys+=("$key")
+done < "$SPEC/sides"
+rounds=$(field rounds 1)
+n=${#sides[@]}
+stop_s=$(field stop_s)
+deadline=""
+if [ -n "$stop_s" ]; then deadline=$(($(date +%s) + stop_s)); fi
+bound=()
+
+for ((r = 1; r <= rounds; r++)); do
+    for ((j = 0; j < n; j++)); do
+        if [ -n "$deadline" ]; then
+            left=$((deadline - $(date +%s)))
+            if [ "$left" -le 0 ]; then echo "$stop_s" > "$RECORD/time_limit"; break 2; fi
+            bound=(timeout -k "$KILL_AFTER_S" "$left")
+        fi
+        i=$j
+        if [ $((r % 2)) -eq 0 ]; then i=$((n - 1 - j)); fi
+        side=${sides[i]}
+        if [ "$n" -eq 1 ] && [ "$rounds" -eq 1 ]; then dest=$OUT; else dest=$OUT/$side/r$r; fi
+        d=$RECORD/runs/$side/r$r
+        mkdir -p "$d" "$dest" || exit 92
+        started=$(now)
+        (cd "$BUILDS/${keys[i]}" && NSIGHT_OUT=$dest ${bound[@]+"${bound[@]}"} "${argv[@]}") \
+            > "$d/log" 2>&1 < /dev/null
+        rc=$?
+        echo $rc > "$d/rc"
+        trim_log "$d/log"
+        since "$started" > "$d/seconds"
+        if [ -n "$deadline" ] && { [ "$rc" = 124 ] || [ "$rc" = 137 ]; } \
+                && [ "$(date +%s)" -ge "$deadline" ]; then
+            echo "$stop_s" > "$RECORD/time_limit"
+            break 2
+        fi
+    done
+done
+if [ -f "$RECORD/time_limit" ]; then
+    find "$OUT" -mindepth 1 -maxdepth 1 ! -name .nsight-job -exec rm -rf {} +
+fi
+
+save_ccache_stats run
+
+# "<bytes> <path>" for each file under $1, largest first: wc's own "total" lines are never a
+# path under $1 (find gives them $1/ in front). POSIX find and wc, as BSD and GNU both have.
+sizes() {
+    find "$1" -type f -exec wc -c {} + \
+        | awk '{ n = $1; sub(/^ *[0-9]+ /, ""); if ($0 != "total") print n, $0 }' | sort -rn
+}
+
+limit=$(field limit_bytes 0)
+if [ "$limit" -gt 0 ]; then
+    total=$(sizes "$OUT" | awk '{ s += $1 } END { print s + 0 }')
+    if [ "$total" -gt "$limit" ]; then
+        while read -r size path; do
+            [ "$total" -gt "$limit" ] || break
+            case $path in "$OUT"/.nsight-job/*) continue ;; esac
+            rm -f -- "$path" || continue
+            total=$((total - size))
+            printf '%s %s\n' "$size" "${path#"$OUT"/}" >> "$RECORD/omitted"
+        done < <(sizes "$OUT")
+    fi
+fi
+exit 0

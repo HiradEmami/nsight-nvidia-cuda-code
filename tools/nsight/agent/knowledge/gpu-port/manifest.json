@@ -1,0 +1,4 @@
+{
+  "_comment": "Base for the domains that move CPU compute onto the GPU: what every port shares whatever the source language — the cycle, partial ports and residency, targeting, measurement, correctness and comparison, preparing code, device code. A language domain names these topics as gpu-port/<topic> in its own manifest, beside its language's topics, and the topics name the files under reference/ by absolute path. No cycle runs under a base.",
+  "abstract": true
+}

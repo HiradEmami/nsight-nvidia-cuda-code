@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The notify broker, one per session: sends the agent's notifications through the operator's own
+mail server.
+
+Runs on the operator's host, listening on a unix socket in the session clone (the agent reaches it
+there). The operator's mail settings come from $NSIGHT_HOME/credentials/notify/notify.json
+(`nsight configure notify`), read at each send; the agent never sees them, and a request carries only
+a subject and a body: the recipient is always the configured one.
+
+Usage:
+  nsight-notify-broker --session NAME --clone DIR [--state-dir DIR]
+
+Socket protocol: one JSON request line per connection, one JSON response line.
+  {"op": "describe"}                            -> {"ok", "kind": "notify", "configured",
+                                                    "sent", "max_messages"}
+  {"op": "send", "subject": "...", "html": "...", "text": "..."}
+                                                -> {"ok": true, "sent": n}, or
+                                                   {"ok": false, "error": why it was not sent}
+Every response carries "ok"; refusals carry "error". State (sent count, audit log, log) is in
+--state-dir (default $NSIGHT_HOME/notify/sessions/<session>).
+"""
+import argparse
+import os
+import sys
+from pathlib import Path
+
+import nsight_hostrec
+import nsightbrokers.server
+from nsight_notify import config
+from nsight_notify.broker import NotifyBroker
+
+NSIGHT_HOME = nsight_hostrec.nsight_home()
+# The broker's socket in the clone, where nsight-notify-send finds it.
+SOCKET = ".nsight/notify.sock"
+
+
+def make_broker(session, state_dir):
+    return NotifyBroker(session, state_dir, lambda: config.load(NSIGHT_HOME))
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="nsight-notify-broker")
+    p.add_argument("--session", required=True)
+    p.add_argument("--clone", required=True)
+    p.add_argument("--state-dir")
+    a = p.parse_args(argv)
+
+    clone = Path(a.clone).resolve()
+    state_dir = a.state_dir or str(NSIGHT_HOME / "notify" / "sessions" / a.session)
+    return nsightbrokers.server.serve(make_broker(a.session, state_dir), clone / SOCKET,
+                                   "nsight-notify-broker")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

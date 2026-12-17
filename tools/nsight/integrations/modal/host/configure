@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""nsight configure modal [--secret-stdin] [--no-check]
+
+Store the Modal API token for the host's Modal broker. Create one in the Modal dashboard
+(Settings, API Tokens); a token made for Nsight AI Agent alone can be revoked without touching your own.
+It is kept in ~/.nsight/credentials/modal/modal.json and read only by the broker: the agent never
+sees it. The token is checked against Modal before it is saved (--no-check skips that).
+
+The first run also makes the integration's Python environment, ~/.nsight/modal/venv, with the
+`modal` package; it needs access to the package index.
+
+Modal bills a Sandbox per second to the token's workspace. Set a workspace spend limit in the
+dashboard (Settings, Usage and Budgets) before running jobs.
+
+Without a terminal, --secret-stdin reads the token id from the first line and the token secret
+from the second.
+"""
+import getpass
+import os
+import sys
+from pathlib import Path
+
+import nsight_hostenv
+import nsight_hostrec
+from nsight_modal import HOSTENV, credential
+
+NSIGHT_HOME = nsight_hostrec.nsight_home()
+
+
+def die(msg):
+    print("nsight configure modal: %s" % msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def ask_secret(prompt, keep=""):
+    hint = " [keep %s]" % (keep[:6] + "...") if keep else ""
+    try:
+        value = getpass.getpass("  %s%s: " % (prompt, hint))
+    except (EOFError, KeyboardInterrupt):
+        print()
+        die("cancelled")
+    return value.strip() if value else keep
+
+
+def main(args):
+    secret_stdin = False
+    check = True
+    for a in args:
+        if a == "--secret-stdin":
+            secret_stdin = True
+        elif a == "--no-check":
+            check = False
+        else:
+            usage = ("usage: nsight configure modal [--secret-stdin] [--no-check]\n\n%s"
+                     % "\n".join(__doc__.split("\n")[3:]).strip())
+            if a in ("-h", "--help"):
+                print(usage)
+                return 0
+            print(usage, file=sys.stderr)
+            return 2
+    # The integration's own Python environment, made on the first run; the rest of this run
+    # (asking Modal needs `modal`) is under its interpreter.
+    try:
+        nsight_hostenv.reexec(HOSTENV.ensure(NSIGHT_HOME, say=lambda text: print("  " + text)),
+                           __file__, args)
+    except nsight_hostenv.HostEnvError as e:
+        die(str(e))
+    try:
+        current = credential.load(NSIGHT_HOME)
+    except credential.ModalConfigError:
+        current = None  # a broken file is replaced
+    if secret_stdin:
+        token_id = sys.stdin.readline().strip()
+        token_secret = sys.stdin.readline().strip()
+    elif sys.stdin.isatty():
+        token_id = ask_secret("Modal token id  (ak-...)", keep=(current or {}).get("token_id", ""))
+        token_secret = ask_secret("Modal token secret  (as-...)",
+                                  keep=(current or {}).get("token_secret", ""))
+    else:
+        die("--secret-stdin is required without a terminal")
+    try:
+        # Validate before asking Modal anything.
+        credential.save_check(token_id, token_secret)
+        if check:
+            try:
+                workspace = credential.check(token_id, token_secret)
+                print("  Modal accepts the token%s" % (
+                    "; its workspace is %s" % workspace if workspace else ""))
+            except credential.ModalUnreachable as e:
+                print("  Warning: %s. Saving the token anyway." % e)
+        credential.save(NSIGHT_HOME, token_id, token_secret)
+    except credential.ModalConfigError as e:
+        die(str(e))
+    print("  Modal token saved: %s in %s" % (credential.FILE, NSIGHT_HOME / "credentials" / "modal"))
+    print("  Set a spend limit for the workspace in the Modal dashboard before running jobs.")
+    print("  Sessions pick it up when they next start.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

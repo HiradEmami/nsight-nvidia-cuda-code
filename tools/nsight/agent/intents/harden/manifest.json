@@ -1,0 +1,22 @@
+{
+  "description": "Change the gate, never the code: add a check that catches a class of defect the gate is known to pass. Choose it when a defect got past the gate (an adversary REJECT, or a finding that a change was only proven by a check outside the gate) and the missing check limits progress: it blocks re-landing that change, or makes every cycle in that area prove itself by hand. The gate only gets stricter. A check that needs a hook in the code is a refactor first. Accepted on a clean adversary PASS (a FLAG goes to the operator), and never moves the checkpoint.",
+  "roles": {
+    "propose": [
+      "propose"
+    ],
+    "apply": [
+      "contract",
+      "apply",
+      "gate"
+    ],
+    "verify": [
+      "contract",
+      "verify",
+      "witness"
+    ],
+    "adversary": [
+      "contract",
+      "adversary"
+    ]
+  }
+}

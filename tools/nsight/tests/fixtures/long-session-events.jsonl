@@ -1,0 +1,495 @@
+{"id": "61f6cddf", "ts": "2026-10-03T21:21:23Z", "role": "seed", "outcome": {}, "summary": []}
+{"id": "025d2532", "ts": "2026-10-03T21:21:37Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "acf44bf2f92e96b89"}
+{"id": "debf9e95", "ts": "2026-10-03T21:24:52Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "baseline", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0002.md"}
+{"id": "f15c4b65", "ts": "2026-10-03T21:25:00Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a4ced9070d63d1199"}
+{"id": "d3c0e7be", "ts": "2026-10-03T21:47:32Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "98a9853f4"}, "summary": []}
+{"id": "7980df28", "ts": "2026-10-03T21:47:47Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a5647e384464c98cb"}
+{"id": "afb15c1d", "ts": "2026-10-03T21:57:30Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "baseline", "material": 0.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0006/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0006.md"}
+{"id": "286ba755", "ts": "2026-10-03T21:57:38Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "aa47c301d1c174e5d"}
+{"id": "8b6d3bf6", "ts": "2026-10-03T22:04:17Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0008.md"}
+{"id": "917c1395", "ts": "2026-10-03T22:04:53Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "aa86504b3fbbfeef4"}
+{"id": "dbea099f", "ts": "2026-10-03T22:43:59Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0010.md"}
+{"id": "9ad5a32b", "ts": "2026-10-03T22:44:19Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "aaf6d2fce17223e1f"}
+{"id": "30fc4cb3", "ts": "2026-10-03T23:50:52Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "112c270c4"}, "summary": []}
+{"id": "76691572", "ts": "2026-10-03T23:51:08Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a5a326e60f9c1d65b"}
+{"id": "945dff35", "ts": "2026-10-04T00:03:39Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0014/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0014.md"}
+{"id": "82eb3eb8", "ts": "2026-10-04T00:03:52Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "ae6416029e9dbed3a"}
+{"id": "db10a63f", "ts": "2026-10-04T00:14:31Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0016.md"}
+{"id": "14ea2fd5", "ts": "2026-10-04T00:14:57Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "abddba1321a90d3a5"}
+{"id": "d985cf80", "ts": "2026-10-04T00:43:03Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0018.md"}
+{"id": "44ecf584", "ts": "2026-10-04T00:43:16Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a06dcb270d7dbc5d2"}
+{"id": "f9f9242e", "ts": "2026-10-04T02:09:16Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "7fbb2acc5"}, "summary": []}
+{"id": "413e758d", "ts": "2026-10-04T02:09:32Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "abc9e3873f12ff6c2"}
+{"id": "01de9192", "ts": "2026-10-04T02:28:40Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0022/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0022.md"}
+{"id": "86c773d3", "ts": "2026-10-04T02:29:01Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a8fb868e2f18ba656"}
+{"id": "926e2810", "ts": "2026-10-04T02:33:59Z", "role": "adversary", "outcome": {"verdict": "REJECT", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0024.md"}
+{"id": "02eaeeb4", "ts": "2026-10-04T02:34:23Z", "role": "discard", "outcome": {"reverted": "7fbb2acc5"}, "summary": []}
+{"id": "4b30b724", "ts": "2026-10-04T02:34:46Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a762ad042ca8049b1"}
+{"id": "a686ea5d", "ts": "2026-10-04T03:17:36Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0027.md"}
+{"id": "4030d3f8", "ts": "2026-10-04T03:17:54Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "acb300a65feff25d4"}
+{"id": "36e1980c", "ts": "2026-10-04T03:33:20Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "363b341f5"}, "summary": []}
+{"id": "e5b8a62c", "ts": "2026-10-04T03:33:33Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a12345f84ccf6b8e6"}
+{"id": "a102d307", "ts": "2026-10-04T03:55:24Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0031/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0031.md"}
+{"id": "198a2ce6", "ts": "2026-10-04T03:55:41Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "aaee9f1ea7a2ba753"}
+{"id": "a3ad42b7", "ts": "2026-10-04T04:00:12Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0033.md"}
+{"id": "9738346f", "ts": "2026-10-04T04:00:31Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a2fc2220a94106be6"}
+{"id": "a3b3d09b", "ts": "2026-10-04T04:16:09Z", "role": "verify", "outcome": {"verdict": "unresolved"}, "summary": []}
+{"id": "62f1d5e7", "ts": "2026-10-04T04:16:35Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a5b79141ee6658bf8"}
+{"id": "ad2f91c0", "ts": "2026-10-04T04:17:32Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a2fc2220a94106be6"}
+{"id": "d88eda7c", "ts": "2026-10-04T04:57:52Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0038/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0038.md"}
+{"id": "cc5347e6", "ts": "2026-10-04T04:58:14Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a09a458636069e24f"}
+{"id": "42429f5b", "ts": "2026-10-04T05:07:37Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0040.md"}
+{"id": "2b80bdda", "ts": "2026-10-04T06:12:13Z", "role": "confirm", "outcome": {"opens": "propose_required"}, "summary": []}
+{"id": "0b1a2897", "ts": "2026-10-04T06:12:58Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a5e8457b886fc5a9f"}
+{"id": "4fe5ecdf", "ts": "2026-10-04T06:28:49Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0043.md"}
+{"id": "2ce71737", "ts": "2026-10-04T06:29:05Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a15159774c7320db9"}
+{"id": "53fd214b", "ts": "2026-10-04T06:33:08Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "0effc5c86"}, "summary": []}
+{"id": "7aa02fcb", "ts": "2026-10-04T06:33:26Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "adea7c742ff9d148d"}
+{"id": "57dc6e6f", "ts": "2026-10-04T06:52:55Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0047/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0047.md"}
+{"id": "7c9fb4c4", "ts": "2026-10-04T06:53:22Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a420fdf15b65abe45"}
+{"id": "18d1db39", "ts": "2026-10-04T07:03:04Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0049.md"}
+{"id": "f775cae9", "ts": "2026-10-04T07:03:51Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "abb22bf5edb008030"}
+{"id": "33d78de5", "ts": "2026-10-04T07:14:41Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0051.md"}
+{"id": "ad7b2625", "ts": "2026-10-04T07:14:52Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a4f6a45f1cd3bb32a"}
+{"id": "a2283174", "ts": "2026-10-04T07:35:02Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "12894cfd7"}, "summary": []}
+{"id": "3cc67824", "ts": "2026-10-04T07:35:20Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a7eb8b6ca99c7e16c"}
+{"id": "b612449e", "ts": "2026-10-04T08:17:19Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0055/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0055.md"}
+{"id": "95a38d11", "ts": "2026-10-04T08:17:41Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a55c70cdf69949a46"}
+{"id": "dfeb573f", "ts": "2026-10-04T08:39:20Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0057.md"}
+{"id": "470b96fc", "ts": "2026-10-04T08:39:42Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "afc5029ee9cf67610"}
+{"id": "4b1a7b54", "ts": "2026-10-04T09:36:50Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0059/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0059.md"}
+{"id": "510f48a3", "ts": "2026-10-04T09:37:14Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "ae6d8f2713feecd59"}
+{"id": "4555747c", "ts": "2026-10-04T09:41:20Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0061.md"}
+{"id": "0684b3b7", "ts": "2026-10-04T09:41:53Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a2ccd5953444e0162"}
+{"id": "f7086858", "ts": "2026-10-04T09:48:48Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0063.md"}
+{"id": "af1a61a1", "ts": "2026-10-04T09:49:01Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "acfcec6875dd856ee"}
+{"id": "535ba66b", "ts": "2026-10-04T10:02:00Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "6a71821ee"}, "summary": []}
+{"id": "eca43f2d", "ts": "2026-10-04T10:02:19Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a234a845bee536613"}
+{"id": "144ee730", "ts": "2026-10-04T10:23:07Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "afc5029ee9cf67610"}
+{"id": "c81dd34e", "ts": "2026-10-04T10:23:13Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0068/result.txt"]}, "summary": []}
+{"id": "9c17413e", "ts": "2026-10-04T10:36:44Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0069/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0069.md"}
+{"id": "22ed40f5", "ts": "2026-10-04T10:37:44Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a574b23653e240317"}
+{"id": "4c3d1358", "ts": "2026-10-04T10:37:50Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a258e14ddfb45e39e"}
+{"id": "ac737ff9", "ts": "2026-10-04T10:38:50Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0072.md"}
+{"id": "485970bf", "ts": "2026-10-04T10:50:51Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0073.md"}
+{"id": "12f88267", "ts": "2026-10-04T10:51:33Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a565dd7578ca4e462"}
+{"id": "256eb4dc", "ts": "2026-10-04T11:02:44Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0075.md"}
+{"id": "aefe5792", "ts": "2026-10-04T11:02:57Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "adef90d3143a498a7"}
+{"id": "0b940871", "ts": "2026-10-04T11:59:18Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "adef90d3143a498a7"}
+{"id": "535bad15", "ts": "2026-10-04T13:47:13Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "f461d4a65"}, "summary": []}
+{"id": "6f664c95", "ts": "2026-10-04T13:47:33Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a54836302af96e503"}
+{"id": "4833c50e", "ts": "2026-10-04T13:49:45Z", "role": "verify", "outcome": {"verdict": "unresolved"}, "summary": []}
+{"id": "56778a13", "ts": "2026-10-04T13:49:50Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a54836302af96e503"}
+{"id": "41c6bba1", "ts": "2026-10-04T14:28:07Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0082/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0082.md"}
+{"id": "97f38444", "ts": "2026-10-04T14:28:29Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a0fe439385af0b637"}
+{"id": "4d4ee6f5", "ts": "2026-10-04T14:35:10Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0084.md"}
+{"id": "bbaed8a9", "ts": "2026-10-04T14:36:13Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "ac48cffe043a0f631"}
+{"id": "d23b08a3", "ts": "2026-10-04T15:22:21Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0086.md"}
+{"id": "76d2e4bd", "ts": "2026-10-04T15:22:33Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a2cdacee43031292c"}
+{"id": "d365c616", "ts": "2026-10-04T15:50:22Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "b81b5dcd6"}, "summary": []}
+{"id": "f369b853", "ts": "2026-10-04T15:50:31Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a4e6ca88f4da1c0c2"}
+{"id": "da7da645", "ts": "2026-10-04T16:38:04Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0090/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0090.md"}
+{"id": "cf51a0d3", "ts": "2026-10-04T16:38:37Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "af7c7b787b1bae9aa"}
+{"id": "a2482400", "ts": "2026-10-04T16:44:33Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0092.md"}
+{"id": "8b45861c", "ts": "2026-10-04T16:45:09Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a91f6308adae831d4"}
+{"id": "b7468b3b", "ts": "2026-10-04T17:03:06Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a4e6ca88f4da1c0c2"}
+{"id": "3e1beb61", "ts": "2026-10-04T17:03:11Z", "role": "verify", "outcome": {"verdict": "unresolved"}, "summary": []}
+{"id": "e0aebfc8", "ts": "2026-10-04T17:03:11Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a4e6ca88f4da1c0c2"}
+{"id": "bab16c45", "ts": "2026-10-04T17:03:14Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0097/result.txt"]}, "summary": []}
+{"id": "37feed78", "ts": "2026-10-04T17:41:57Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0098.md"}
+{"id": "c0b01d66", "ts": "2026-10-04T17:42:18Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "aea7e5b118637a7e8"}
+{"id": "35867016", "ts": "2026-10-04T17:42:26Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a355b6c4e4d31a7c2"}
+{"id": "bdc2fca3", "ts": "2026-10-04T17:42:59Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0101.md"}
+{"id": "576315db", "ts": "2026-10-04T18:21:53Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "66df4e5bf"}, "summary": []}
+{"id": "e11133fa", "ts": "2026-10-04T18:23:18Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a910b73526122ce2d"}
+{"id": "a7f0e4c1", "ts": "2026-10-04T19:17:57Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0104/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0104.md"}
+{"id": "47cd598b", "ts": "2026-10-04T19:19:38Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a259326b370822bfb"}
+{"id": "3f8f8732", "ts": "2026-10-04T19:41:19Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0106.md"}
+{"id": "b5e7fb32", "ts": "2026-10-04T19:42:35Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a28119b01e6ab4c7e"}
+{"id": "9c005501", "ts": "2026-10-04T19:58:41Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0108.md"}
+{"id": "3e2f9884", "ts": "2026-10-04T20:44:46Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a86d9e16a0bfbf75c"}
+{"id": "6dc9f996", "ts": "2026-10-04T21:15:37Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "65094b9a6"}, "summary": []}
+{"id": "9667c2c5", "ts": "2026-10-04T21:15:47Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a647965a959b7399c"}
+{"id": "de6cb694", "ts": "2026-10-04T21:46:51Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0112/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0112.md"}
+{"id": "bb02aebc", "ts": "2026-10-04T21:47:06Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "aded97dc9211824fe"}
+{"id": "19992c32", "ts": "2026-10-04T22:09:46Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0114.md"}
+{"id": "2c58375b", "ts": "2026-10-04T22:10:36Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a112dac4125aaeb5d"}
+{"id": "090fb639", "ts": "2026-10-04T22:27:20Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0116.md"}
+{"id": "4f8acf66", "ts": "2026-10-04T22:27:38Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "af205567c21de95a0"}
+{"id": "d3b1464c", "ts": "2026-10-04T22:40:25Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "94b05fb3d"}, "summary": []}
+{"id": "4d018d75", "ts": "2026-10-04T22:40:38Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a52cecefd2371ecf4"}
+{"id": "22f76548", "ts": "2026-10-04T23:19:18Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0120/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0120.md"}
+{"id": "7f7f64dd", "ts": "2026-10-04T23:19:36Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a3c86e74dbd0169df"}
+{"id": "2fe76def", "ts": "2026-10-04T23:50:36Z", "role": "adversary", "outcome": {"verdict": "PASS", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0122.md"}
+{"id": "b0df5174", "ts": "2026-10-04T23:51:21Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a9accb0f2c67bc728"}
+{"id": "44efba2e", "ts": "2026-10-05T00:07:59Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0124.md"}
+{"id": "7a7e182e", "ts": "2026-10-05T00:08:11Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a3917a7d5cb5e6590"}
+{"id": "c2d62fa5", "ts": "2026-10-05T00:17:12Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "d25d06207"}, "summary": []}
+{"id": "3369a6cf", "ts": "2026-10-05T00:17:18Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a4dbd2947af1016a5"}
+{"id": "5337afc5", "ts": "2026-10-05T00:49:39Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0128/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0128.md"}
+{"id": "52f61f93", "ts": "2026-10-05T00:49:58Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a4335e38998367f35"}
+{"id": "e3e8579e", "ts": "2026-10-05T00:58:00Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0130.md"}
+{"id": "7a2e62c5", "ts": "2026-10-05T00:58:36Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "aa0ca6fd27a14afe2"}
+{"id": "95da9ea1", "ts": "2026-10-05T01:25:19Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0132/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0132.md"}
+{"id": "dd6d3747", "ts": "2026-10-05T01:25:44Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a4b9cb1158c5c331f"}
+{"id": "05caa60f", "ts": "2026-10-05T01:36:15Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0134.md"}
+{"id": "b433f8c0", "ts": "2026-10-05T01:36:47Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a9dc1b99bdfdc3c3f"}
+{"id": "e3447cfb", "ts": "2026-10-05T02:44:29Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0136.md"}
+{"id": "5c6810a2", "ts": "2026-10-05T02:44:43Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a0b89ce173ff6d96a"}
+{"id": "5da5dee2", "ts": "2026-10-05T02:49:29Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "d36c5e505"}, "summary": []}
+{"id": "8824116e", "ts": "2026-10-05T02:49:44Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "aa568ad7037f8b0d6"}
+{"id": "f3f3c8c4", "ts": "2026-10-05T03:29:18Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0140/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0140.md"}
+{"id": "399c2e1f", "ts": "2026-10-05T03:29:36Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a659366881b3bf9f6"}
+{"id": "5184ea6b", "ts": "2026-10-05T03:55:39Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0142.md"}
+{"id": "6c2fe78e", "ts": "2026-10-05T03:56:06Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a186562d2393e8488"}
+{"id": "d9808808", "ts": "2026-10-05T04:07:25Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0144.md"}
+{"id": "3686a839", "ts": "2026-10-05T04:07:34Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "ab123a5a74a1c23b5"}
+{"id": "c8301c16", "ts": "2026-10-05T04:42:20Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "5df069346"}, "summary": []}
+{"id": "c4c3df7b", "ts": "2026-10-05T04:42:34Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "abd9c84fa18081be8"}
+{"id": "7a6af0ab", "ts": "2026-10-05T05:15:24Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0148/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0148.md"}
+{"id": "c50cf26e", "ts": "2026-10-05T05:15:42Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "aea74eb7a67b9f4c4"}
+{"id": "16170f85", "ts": "2026-10-05T06:20:15Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0150.md"}
+{"id": "859dd688", "ts": "2026-10-05T06:20:44Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a02e04418b057bcdc"}
+{"id": "c0fe13fe", "ts": "2026-10-05T06:43:14Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0152.md"}
+{"id": "19c42cbc", "ts": "2026-10-05T06:43:24Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "ad4c84ace8de70777"}
+{"id": "66fd642a", "ts": "2026-10-05T07:00:04Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "829ed2d63"}, "summary": []}
+{"id": "d220b398", "ts": "2026-10-05T07:00:19Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a56c8e0265cabf1bb"}
+{"id": "5e08e9dd", "ts": "2026-10-05T07:32:33Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0156/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0156.md"}
+{"id": "8362b0ab", "ts": "2026-10-05T07:32:55Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a59fca3955bf74750"}
+{"id": "7f487a82", "ts": "2026-10-05T07:59:54Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0158.md"}
+{"id": "ff02f765", "ts": "2026-10-05T08:00:27Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a9851205c455fbfe8"}
+{"id": "8838f186", "ts": "2026-10-05T08:15:28Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0160.md"}
+{"id": "c9d24a39", "ts": "2026-10-05T08:15:44Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a74e7a4c291fc954d"}
+{"id": "721d3f88", "ts": "2026-10-05T08:40:59Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "6aeddd48b"}, "summary": []}
+{"id": "5e364fd4", "ts": "2026-10-05T08:41:17Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a56b088a1ea87d72a"}
+{"id": "4eef6fc1", "ts": "2026-10-05T09:11:44Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0164/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0164.md"}
+{"id": "3158b9db", "ts": "2026-10-05T09:12:07Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a2ab8fc5246e176ef"}
+{"id": "04543937", "ts": "2026-10-05T09:48:43Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0166.md"}
+{"id": "94473235", "ts": "2026-10-05T09:49:15Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "ad6d74befc7cec2c7"}
+{"id": "01be365f", "ts": "2026-10-05T09:59:37Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0168.md"}
+{"id": "1a607e0b", "ts": "2026-10-05T09:59:47Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a7c5883a927365778"}
+{"id": "b82fff1b", "ts": "2026-10-05T10:14:04Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "d2a6b0224"}, "summary": []}
+{"id": "a202d369", "ts": "2026-10-05T10:14:19Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a174261b37e484cdb"}
+{"id": "13f8635b", "ts": "2026-10-05T11:12:19Z", "role": "verify", "outcome": {"verdict": "neutral", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0172/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0172.md"}
+{"id": "3f74d255", "ts": "2026-10-05T11:12:50Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "ac030f4423714e161"}
+{"id": "7bf5b26d", "ts": "2026-10-05T11:17:30Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0174.md"}
+{"id": "cfc71657", "ts": "2026-10-05T11:17:58Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "af65ca7f26b854f80"}
+{"id": "cbbcf4d1", "ts": "2026-10-05T11:41:01Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0176/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0176.md"}
+{"id": "c4a3b1bd", "ts": "2026-10-05T11:41:21Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a322cff93521c2381"}
+{"id": "548fe7ff", "ts": "2026-10-05T11:45:40Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0178.md"}
+{"id": "5caae75b", "ts": "2026-10-05T11:46:16Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "afca6af48522fc714"}
+{"id": "1616e1ac", "ts": "2026-10-05T12:44:24Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0180.md"}
+{"id": "2dd9a835", "ts": "2026-10-05T12:44:34Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a6c319fbc50d7574a"}
+{"id": "1d820f48", "ts": "2026-10-05T13:01:00Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "2f0418372"}, "summary": []}
+{"id": "0e4b4132", "ts": "2026-10-05T13:01:23Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "adb1da32c66d304e0"}
+{"id": "4be7b2cf", "ts": "2026-10-05T13:20:51Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "differential", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0184/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0184.md"}
+{"id": "08694015", "ts": "2026-10-05T13:21:07Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "abb7b7b39dcef1cc3"}
+{"id": "52618eee", "ts": "2026-10-05T13:35:35Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0186.md"}
+{"id": "28da43a3", "ts": "2026-10-05T13:35:54Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a2320cc95f7a31d86"}
+{"id": "b011387f", "ts": "2026-10-05T14:01:25Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0188/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0188.md"}
+{"id": "bcb9dcaf", "ts": "2026-10-05T14:14:37Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "ab48ad42a5e39aa88"}
+{"id": "86d3feac", "ts": "2026-10-05T14:23:52Z", "role": "adversary", "outcome": {"verdict": "PASS", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0190.md"}
+{"id": "2828643d", "ts": "2026-10-05T14:24:20Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a11659b72d4e08fcb"}
+{"id": "a689e3c2", "ts": "2026-10-05T14:55:14Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0192.md"}
+{"id": "f801df0a", "ts": "2026-10-05T14:55:28Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "ad654df0a6bd0724d"}
+{"id": "2f2c491a", "ts": "2026-10-05T15:23:49Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "68fca60e9"}, "summary": []}
+{"id": "0dbb7cbd", "ts": "2026-10-05T15:24:13Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a8174a1f71bdc58e8"}
+{"id": "ca12a418", "ts": "2026-10-05T15:47:41Z", "role": "verify", "outcome": {"verdict": "unresolved"}, "summary": []}
+{"id": "7ca95777", "ts": "2026-10-05T15:48:05Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a2e3ca9b3373333e7"}
+{"id": "d7a44a54", "ts": "2026-10-05T16:13:52Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0198/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0198.md"}
+{"id": "80a2e14a", "ts": "2026-10-05T16:14:07Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "af45bccc25b67801a"}
+{"id": "e5e806bb", "ts": "2026-10-05T16:27:58Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0200.md"}
+{"id": "6506cbcb", "ts": "2026-10-05T16:28:27Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a70746bc5614c96ff"}
+{"id": "08ff0801", "ts": "2026-10-05T17:19:24Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0202.md"}
+{"id": "2199e449", "ts": "2026-10-05T17:19:38Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a8406ee967312c601"}
+{"id": "a735edf6", "ts": "2026-10-05T18:44:44Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "9886c7777"}, "summary": []}
+{"id": "4eca864e", "ts": "2026-10-05T18:45:12Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a480f0f4fe950e9df"}
+{"id": "06b1d6ee", "ts": "2026-10-05T19:10:59Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0206/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0206.md"}
+{"id": "ea568faf", "ts": "2026-10-05T19:11:48Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a6c883a5243cd67fa"}
+{"id": "81c5b2c3", "ts": "2026-10-05T19:26:23Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0208.md"}
+{"id": "f0b1cf34", "ts": "2026-10-05T19:26:42Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a757a9ec635a2a96c"}
+{"id": "8222c4c0", "ts": "2026-10-05T20:48:19Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0210.md"}
+{"id": "bc7f0abe", "ts": "2026-10-05T20:48:50Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "aea8951ded937817d"}
+{"id": "b7231c5d", "ts": "2026-10-05T21:40:55Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "3fd38f135"}, "summary": []}
+{"id": "0ffb6f7f", "ts": "2026-10-05T21:41:48Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "ac43d4e3d9de5ea11"}
+{"id": "ed827192", "ts": "2026-10-05T22:25:19Z", "role": "verify", "outcome": {"verdict": "neutral", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0214/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0214.md"}
+{"id": "cc3daf2e", "ts": "2026-10-05T22:25:44Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "adae8506ebe9c9d7e"}
+{"id": "7d4da94e", "ts": "2026-10-05T22:29:44Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0216.md"}
+{"id": "f25ff931", "ts": "2026-10-05T22:30:23Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "af4c2c90b2aca38f1"}
+{"id": "95256f95", "ts": "2026-10-05T23:17:31Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0218.md"}
+{"id": "3883b9dd", "ts": "2026-10-05T23:17:47Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "abfbcb33b508ec1ff"}
+{"id": "245cc53c", "ts": "2026-10-05T23:26:38Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "85ac8ee5d"}, "summary": []}
+{"id": "b010334c", "ts": "2026-10-05T23:27:11Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a3ac2f4c3e8d16c1e"}
+{"id": "22342e36", "ts": "2026-10-06T02:15:57Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a3ac2f4c3e8d16c1e"}
+{"id": "3b394ac1", "ts": "2026-10-06T02:51:48Z", "role": "verify", "outcome": {"verdict": "neutral", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0223/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0223.md"}
+{"id": "c0974bed", "ts": "2026-10-06T02:52:21Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a64ff4d4a927601bd"}
+{"id": "3efacd39", "ts": "2026-10-06T02:56:23Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0225.md"}
+{"id": "aec6247a", "ts": "2026-10-06T02:56:55Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "aa0af28288200c9cd"}
+{"id": "5e35382a", "ts": "2026-10-06T03:29:27Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0227/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0227.md"}
+{"id": "a1db7201", "ts": "2026-10-06T03:29:56Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "ac6ca928755f9707d"}
+{"id": "3239914f", "ts": "2026-10-06T03:39:28Z", "role": "adversary", "outcome": {"verdict": "PASS", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0229.md"}
+{"id": "1145557a", "ts": "2026-10-06T03:40:21Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "abf0922e8a52b04dd"}
+{"id": "f9eac35e", "ts": "2026-10-06T03:58:45Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0231.md"}
+{"id": "bb1f869d", "ts": "2026-10-06T03:59:09Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a663a5ed37162b595"}
+{"id": "34aed45c", "ts": "2026-10-06T04:07:43Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "bf7c4cff9"}, "summary": []}
+{"id": "5df79496", "ts": "2026-10-06T04:08:05Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a610fae9856b43a4a"}
+{"id": "7d5608f1", "ts": "2026-10-06T04:30:33Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0235/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0235.md"}
+{"id": "d4a2c2a4", "ts": "2026-10-06T04:30:42Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "aaab02681a7c1c9ce"}
+{"id": "7d89429d", "ts": "2026-10-06T04:38:31Z", "role": "adversary", "outcome": {"verdict": "PASS", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0237.md"}
+{"id": "b6cce69b", "ts": "2026-10-06T04:38:43Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a08e5decc52b4df04"}
+{"id": "d236274c", "ts": "2026-10-06T04:45:56Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0239.md"}
+{"id": "4d5f52fb", "ts": "2026-10-06T04:46:07Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "aaf8ff2a7acb61a3f"}
+{"id": "fd53d98d", "ts": "2026-10-06T04:57:00Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "992edf7a9"}, "summary": []}
+{"id": "ab26bcf2", "ts": "2026-10-06T04:57:14Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "af0e324c00c0d95eb"}
+{"id": "6eb47f82", "ts": "2026-10-06T05:30:34Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0243/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0243.md"}
+{"id": "ad632dd4", "ts": "2026-10-06T05:30:45Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "addfe75a5ea6057eb"}
+{"id": "22a34bae", "ts": "2026-10-06T05:46:18Z", "role": "adversary", "outcome": {"verdict": "REJECT", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0245.md"}
+{"id": "5ee90322", "ts": "2026-10-06T05:46:44Z", "role": "discard", "outcome": {"reverted": "992edf7a9"}, "summary": []}
+{"id": "9b60b372", "ts": "2026-10-06T05:47:00Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a4833defe5e2bc1d9"}
+{"id": "07299c3d", "ts": "2026-10-06T06:32:04Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0248.md"}
+{"id": "b5fbc990", "ts": "2026-10-06T06:32:23Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a863fc6bbc1bffcf6"}
+{"id": "5e7f610a", "ts": "2026-10-06T08:02:59Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "39ec1631e"}, "summary": []}
+{"id": "1ca4e587", "ts": "2026-10-06T08:03:17Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "ab07c584167e827d7"}
+{"id": "2b9908a9", "ts": "2026-10-06T08:35:49Z", "role": "verify", "outcome": {"verdict": "failed", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0252/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0252.md"}
+{"id": "7a73ffa7", "ts": "2026-10-06T08:36:15Z", "role": "discard", "outcome": {"reverted": "39ec1631e"}, "summary": []}
+{"id": "25db0665", "ts": "2026-10-06T08:36:27Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a45d1ee61909c93b1"}
+{"id": "5a582e96", "ts": "2026-10-06T08:44:31Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0255.md"}
+{"id": "a6f9a40f", "ts": "2026-10-06T08:44:46Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "ad097e69dbee1ae03"}
+{"id": "4bd6c7c9", "ts": "2026-10-06T08:47:28Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "9d8916191"}, "summary": []}
+{"id": "74b604b9", "ts": "2026-10-06T08:47:49Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "ae06e4584ddecb2cd"}
+{"id": "f6c092d3", "ts": "2026-10-06T09:31:16Z", "role": "verify", "outcome": {"verdict": "failed", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0259/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0259.md"}
+{"id": "a9249eb3", "ts": "2026-10-06T09:32:15Z", "role": "discard", "outcome": {"reverted": "9d8916191"}, "summary": []}
+{"id": "501e2c67", "ts": "2026-10-06T09:32:31Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a7b10d4be163b78d0"}
+{"id": "d6e97430", "ts": "2026-10-06T10:26:03Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0262.md"}
+{"id": "354b2d11", "ts": "2026-10-06T10:26:23Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a0906044f974bf6ea"}
+{"id": "01fb6d38", "ts": "2026-10-06T10:41:50Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "81606a15c", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0264.md"}
+{"id": "a8e4dd41", "ts": "2026-10-06T10:42:11Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a9d7af47ed7b18b97"}
+{"id": "98333933", "ts": "2026-10-06T10:59:10Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0266/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0266.md"}
+{"id": "a2f0c9ce", "ts": "2026-10-06T10:59:30Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a4a6cc8309edda219"}
+{"id": "930a2878", "ts": "2026-10-06T11:08:01Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0268.md"}
+{"id": "0d658d43", "ts": "2026-10-06T11:08:30Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a7630fdf3cf3a294b"}
+{"id": "25d77096", "ts": "2026-10-06T11:15:16Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0270.md"}
+{"id": "489e0f24", "ts": "2026-10-06T11:15:31Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a460d02b66e6e59c1"}
+{"id": "107db355", "ts": "2026-10-06T11:34:04Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "2b457cadf"}, "summary": []}
+{"id": "97d2556b", "ts": "2026-10-06T11:34:32Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "ad659b6197874ab8b"}
+{"id": "c3f42fc3", "ts": "2026-10-06T12:10:51Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0274/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0274.md"}
+{"id": "e30efe66", "ts": "2026-10-06T12:11:07Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a7d0f6732844e61a5"}
+{"id": "4fddc3b6", "ts": "2026-10-06T12:27:45Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0276.md"}
+{"id": "8048ed34", "ts": "2026-10-06T12:28:16Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a110277d706d405f0"}
+{"id": "d13c75af", "ts": "2026-10-06T13:02:16Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0278.md"}
+{"id": "18ef279d", "ts": "2026-10-06T13:02:29Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a78c2a6aa44a69e4b"}
+{"id": "fa0c9a38", "ts": "2026-10-06T13:36:12Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "e2f0a2e7e"}, "summary": []}
+{"id": "1457f553", "ts": "2026-10-06T13:36:30Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a21b9f889f330902d"}
+{"id": "1310444f", "ts": "2026-10-06T14:03:37Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0282/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0282.md"}
+{"id": "f70e84d3", "ts": "2026-10-06T14:03:46Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a5927350bdecd3660"}
+{"id": "945ac658", "ts": "2026-10-06T14:27:01Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0284.md"}
+{"id": "5819aca2", "ts": "2026-10-06T14:27:37Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a30bc9aa13d1247a0"}
+{"id": "2b39b292", "ts": "2026-10-06T14:32:21Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a78c2a6aa44a69e4b"}
+{"id": "90d241d8", "ts": "2026-10-06T14:32:24Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "e2f0a2e7e"}, "summary": []}
+{"id": "57a6a64f", "ts": "2026-10-06T16:12:20Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a67c1e1cf7077a992"}
+{"id": "3f549552", "ts": "2026-10-06T16:30:59Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0289.md"}
+{"id": "73d5cbcd", "ts": "2026-10-06T16:32:01Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a39c374e86e7d3e10"}
+{"id": "50ab488c", "ts": "2026-10-06T17:05:00Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "1d7caa245"}, "summary": []}
+{"id": "2d4dd837", "ts": "2026-10-06T17:05:29Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a4c2fb19eb48efd68"}
+{"id": "64b71a98", "ts": "2026-10-06T17:39:09Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0293/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0293.md"}
+{"id": "2c42065a", "ts": "2026-10-06T17:39:19Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a83d664a6d7bb0c2c"}
+{"id": "7e643e41", "ts": "2026-10-06T17:50:48Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0295.md"}
+{"id": "426cfc95", "ts": "2026-10-06T17:51:12Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a3c2c07e470013e1e"}
+{"id": "68f33bc2", "ts": "2026-10-06T18:14:10Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0297/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0297.md"}
+{"id": "ba82207a", "ts": "2026-10-06T18:14:25Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a941bb831a39309f2"}
+{"id": "9e96a1f1", "ts": "2026-10-06T18:17:14Z", "role": "adversary", "outcome": {"verdict": "PASS", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0299.md"}
+{"id": "87690dd4", "ts": "2026-10-06T18:17:31Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a85c7744f514b9518"}
+{"id": "7590e8b3", "ts": "2026-10-06T18:49:41Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0301.md"}
+{"id": "4e2ab717", "ts": "2026-10-06T18:50:08Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a028d4938b60a54e3"}
+{"id": "bdf00263", "ts": "2026-10-06T19:35:15Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "dde2ed205"}, "summary": []}
+{"id": "3dbecd92", "ts": "2026-10-06T19:35:25Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "ac058e2acf115b343"}
+{"id": "7eb1f63e", "ts": "2026-10-06T20:01:22Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0305/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0305.md"}
+{"id": "0c9ae5e0", "ts": "2026-10-06T20:01:31Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a1933df9d31d78441"}
+{"id": "d47c8e77", "ts": "2026-10-06T20:15:12Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0307.md"}
+{"id": "4f5ecd8b", "ts": "2026-10-06T20:15:32Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "adf54bc77d97f1b7d"}
+{"id": "1da13ff5", "ts": "2026-10-06T20:27:56Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0309/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0309.md"}
+{"id": "39281379", "ts": "2026-10-06T20:28:11Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a3d089bb77d07511a"}
+{"id": "5d12166f", "ts": "2026-10-06T20:37:49Z", "role": "adversary", "outcome": {"verdict": "PASS", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0311.md"}
+{"id": "685c0716", "ts": "2026-10-06T20:38:06Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a334a481de4fb9b3c"}
+{"id": "b196f46e", "ts": "2026-10-06T21:05:30Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0313.md"}
+{"id": "ba56b629", "ts": "2026-10-06T21:05:42Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "aa005498138752ecb"}
+{"id": "84201dec", "ts": "2026-10-06T21:56:08Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "647b5adec"}, "summary": []}
+{"id": "8e1f8f32", "ts": "2026-10-06T21:56:17Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a229894afa2de8b76"}
+{"id": "44f2b3be", "ts": "2026-10-06T22:55:50Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0317/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0317.md"}
+{"id": "f02012a8", "ts": "2026-10-06T22:56:12Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a824b1d1f4a895c07"}
+{"id": "fdca897d", "ts": "2026-10-06T23:06:00Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0319.md"}
+{"id": "d84136b9", "ts": "2026-10-06T23:06:16Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "aaa39eb99b7901ff6"}
+{"id": "dc9f2954", "ts": "2026-10-06T23:49:22Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a22c9e6dcc266fd8e"}
+{"id": "c693d774", "ts": "2026-10-06T23:55:36Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0322/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0322.md"}
+{"id": "e37fcb88", "ts": "2026-10-06T23:55:56Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "ac1afcc778e26c3ed"}
+{"id": "2fb7047d", "ts": "2026-10-07T00:04:55Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0324.md"}
+{"id": "76258b2e", "ts": "2026-10-07T00:05:22Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a73e77eb1f5dc6df0"}
+{"id": "9e6d47ef", "ts": "2026-10-07T00:17:26Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0326.md"}
+{"id": "53924a4c", "ts": "2026-10-07T00:17:38Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a3256386987f94ea3"}
+{"id": "6681aa47", "ts": "2026-10-07T00:33:12Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "2726cd46d"}, "summary": []}
+{"id": "73e160fd", "ts": "2026-10-07T00:33:18Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "ac589140b01470c19"}
+{"id": "a108f0f6", "ts": "2026-10-07T01:02:11Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0330/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0330.md"}
+{"id": "a9af9dbe", "ts": "2026-10-07T01:02:22Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "ad119901839371417"}
+{"id": "c4739907", "ts": "2026-10-07T01:09:36Z", "role": "adversary", "outcome": {"verdict": "REJECT", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0332.md"}
+{"id": "1747c5de", "ts": "2026-10-07T01:09:57Z", "role": "discard", "outcome": {"reverted": "03133b9eb"}, "summary": []}
+{"id": "a3d50c18", "ts": "2026-10-07T01:10:09Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a9e25655a4353a1b2"}
+{"id": "1d2e7248", "ts": "2026-10-07T01:13:19Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0335.md"}
+{"id": "3fd0cc6e", "ts": "2026-10-07T01:13:29Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a6fdf150070bd312c"}
+{"id": "651b51d9", "ts": "2026-10-07T01:36:37Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "f4c926f14"}, "summary": []}
+{"id": "be6b1859", "ts": "2026-10-07T01:36:49Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a14467b1f0060eecd"}
+{"id": "0295c294", "ts": "2026-10-07T02:33:03Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0339/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0339.md"}
+{"id": "38f65803", "ts": "2026-10-07T02:34:45Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a715ded7629b3c56f"}
+{"id": "a2a9bf29", "ts": "2026-10-07T02:46:40Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0341.md"}
+{"id": "52464965", "ts": "2026-10-07T02:47:03Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a7fdb59911b21b1fc"}
+{"id": "769ad210", "ts": "2026-10-07T02:51:46Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0343/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0343.md"}
+{"id": "08c7ee4e", "ts": "2026-10-07T02:52:01Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a7c13243b2a99dd33"}
+{"id": "53a66d9e", "ts": "2026-10-07T02:54:42Z", "role": "adversary", "outcome": {"verdict": "PASS", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0345.md"}
+{"id": "b5df6996", "ts": "2026-10-07T02:55:11Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a8840928b0bf74722"}
+{"id": "48649b93", "ts": "2026-10-07T03:19:26Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0347.md"}
+{"id": "b5a54507", "ts": "2026-10-07T03:19:37Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a58141a5a1424f320"}
+{"id": "efee58fa", "ts": "2026-10-07T03:40:49Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "65e4f936e"}, "summary": []}
+{"id": "e3822430", "ts": "2026-10-07T03:41:01Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a984bf1b1e5624a72"}
+{"id": "4c04d52a", "ts": "2026-10-07T03:48:16Z", "role": "verify", "outcome": {"verdict": "failed", "evidence_level": "mechanical", "claim": {"kind": "correctness", "material": 0.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0351/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0351.md"}
+{"id": "3850b8f7", "ts": "2026-10-07T03:48:41Z", "role": "discard", "outcome": {"reverted": "65e4f936e"}, "summary": []}
+{"id": "a2a4ac74", "ts": "2026-10-07T03:48:54Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "af919457bdd481077"}
+{"id": "d75c6124", "ts": "2026-10-07T03:51:01Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0354.md"}
+{"id": "39405a92", "ts": "2026-10-07T03:51:14Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "af74badcc163d9c55"}
+{"id": "4126b0e8", "ts": "2026-10-07T03:58:51Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "c3554faa1"}, "summary": []}
+{"id": "d12ba804", "ts": "2026-10-07T03:59:00Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a6bbd735c42fbe573"}
+{"id": "1fc12bcd", "ts": "2026-10-07T04:42:17Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0358/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0358.md"}
+{"id": "51165b8e", "ts": "2026-10-07T04:42:43Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a23882d5f77f0db9b"}
+{"id": "bf19e7ae", "ts": "2026-10-07T04:56:03Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0360.md"}
+{"id": "801d9b2e", "ts": "2026-10-07T04:56:28Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "ab25d76995f70ec5b"}
+{"id": "1f8d3281", "ts": "2026-10-07T05:22:50Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0362/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0362.md"}
+{"id": "a17d8a71", "ts": "2026-10-07T05:23:10Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "afef1f4f8a05e0603"}
+{"id": "3319f31b", "ts": "2026-10-07T05:32:32Z", "role": "adversary", "outcome": {"verdict": "PASS", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0364.md"}
+{"id": "d195167a", "ts": "2026-10-07T05:33:01Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "acfd658e29919978c"}
+{"id": "51d7236f", "ts": "2026-10-07T05:55:03Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0366.md"}
+{"id": "234b6395", "ts": "2026-10-07T05:55:17Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a17981bde0195a1f9"}
+{"id": "1ba6912b", "ts": "2026-10-07T06:26:19Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "3eb828c51"}, "summary": []}
+{"id": "aa67b2d8", "ts": "2026-10-07T06:26:38Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a2b5323595c618f28"}
+{"id": "4c549a60", "ts": "2026-10-07T07:19:42Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0370/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0370.md"}
+{"id": "1bb7cd54", "ts": "2026-10-07T07:20:04Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a5763fd69fd1e35fa"}
+{"id": "43925be2", "ts": "2026-10-07T07:34:05Z", "role": "adversary", "outcome": {"verdict": "REJECT", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0372.md"}
+{"id": "1aed64f7", "ts": "2026-10-07T07:34:26Z", "role": "discard", "outcome": {"reverted": "3eb828c51"}, "summary": []}
+{"id": "7e08ce39", "ts": "2026-10-07T07:34:36Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "ad11d30c2f0a7438d"}
+{"id": "d9559dcb", "ts": "2026-10-07T07:35:55Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0375.md"}
+{"id": "caec8dee", "ts": "2026-10-07T07:36:05Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "aba2f32b30603b4d5"}
+{"id": "8d8cb161", "ts": "2026-10-07T08:04:07Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "825e6f01d"}, "summary": []}
+{"id": "a2422d2d", "ts": "2026-10-07T08:04:30Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a00682d9a5240d410"}
+{"id": "03260500", "ts": "2026-10-07T09:13:21Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0379/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0379.md"}
+{"id": "79eeb377", "ts": "2026-10-07T09:13:44Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "ac2d0cb8a40c87997"}
+{"id": "d0888372", "ts": "2026-10-07T09:36:34Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0381.md"}
+{"id": "d77dd30a", "ts": "2026-10-07T09:36:57Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a57f70f854ff372a3"}
+{"id": "758e51c1", "ts": "2026-10-07T10:49:50Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0383/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0383.md"}
+{"id": "e07a891a", "ts": "2026-10-07T10:50:09Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "aaaa00a5159b83c2b"}
+{"id": "c28514d0", "ts": "2026-10-07T10:58:01Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0385.md"}
+{"id": "194218fd", "ts": "2026-10-07T15:58:48Z", "role": "confirm", "outcome": {"opens": "verify_required"}, "summary": []}
+{"id": "89490e0d", "ts": "2026-10-07T15:59:18Z", "role": "resolve", "outcome": {"resolves": "--help"}, "summary": []}
+{"id": "827628d4", "ts": "2026-10-07T16:00:46Z", "role": "confirm", "outcome": {"opens": "verify_required"}, "summary": []}
+{"id": "f25a768d", "ts": "2026-10-07T16:01:17Z", "role": "resolve", "outcome": {"resolves": "verify_required"}, "summary": []}
+{"id": "4a77c868", "ts": "2026-10-07T16:01:24Z", "role": "confirm", "outcome": {"opens": "verify_required"}, "summary": []}
+{"id": "a8cf7256", "ts": "2026-10-07T16:01:53Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a3e37776db7bd84e3"}
+{"id": "578791a3", "ts": "2026-10-07T17:24:40Z", "role": "resolve", "outcome": {"resolves": "verify_required"}, "summary": []}
+{"id": "005a1c47", "ts": "2026-10-07T17:24:44Z", "role": "confirm", "outcome": {"opens": "verify_required"}, "summary": []}
+{"id": "a0a9b6ed", "ts": "2026-10-07T17:25:20Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "aa4b55b2ebe197ef4"}
+{"id": "1dc3bf3f", "ts": "2026-10-07T17:28:37Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0395/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0395.md"}
+{"id": "46ff4d4b", "ts": "2026-10-07T17:29:42Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a491453aa56f74ad6"}
+{"id": "57da49db", "ts": "2026-10-07T17:37:50Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0397.md"}
+{"id": "fb2240b9", "ts": "2026-10-07T17:38:54Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a61b349582b0656cf"}
+{"id": "bfda6b82", "ts": "2026-10-07T18:16:33Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0399.md"}
+{"id": "bddb15d8", "ts": "2026-10-07T18:18:31Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "ac8173ea2351f7d1d"}
+{"id": "e8d7fb0c", "ts": "2026-10-07T18:57:29Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "41dcc03d9"}, "summary": []}
+{"id": "5488a22d", "ts": "2026-10-07T18:57:38Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "af8d77c0fcb21fc0d"}
+{"id": "0615c62f", "ts": "2026-10-07T19:52:19Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0403/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0403.md"}
+{"id": "b751974b", "ts": "2026-10-07T19:52:32Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a12b5e1b0c790c4bc"}
+{"id": "dbb74b83", "ts": "2026-10-07T21:29:07Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a12b5e1b0c790c4bc"}
+{"id": "13743252", "ts": "2026-10-07T21:36:28Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0406.md"}
+{"id": "3e97435b", "ts": "2026-10-07T21:47:33Z", "role": "resolve", "outcome": {"resolves": "confirm_required"}, "summary": []}
+{"id": "8c83f0c6", "ts": "2026-10-07T21:47:57Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a1c91d6931861eafc"}
+{"id": "2b8d90da", "ts": "2026-10-07T22:18:29Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0409.md"}
+{"id": "c1cead35", "ts": "2026-10-07T22:18:51Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a57df599dc99af9e8"}
+{"id": "85b29e9c", "ts": "2026-10-07T23:03:25Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "8f18bea39"}, "summary": []}
+{"id": "e4ebc670", "ts": "2026-10-07T23:03:35Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a519b742d8153f1bb"}
+{"id": "8eb0809e", "ts": "2026-10-07T23:57:30Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a57df599dc99af9e8"}
+{"id": "9c2bea31", "ts": "2026-10-07T23:57:36Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "8f18bea39"}, "summary": []}
+{"id": "dc2c4c60", "ts": "2026-10-08T00:05:54Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 0.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0415/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0415.md"}
+{"id": "87b455b2", "ts": "2026-10-08T00:06:06Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a60bc300bbad8c6b4"}
+{"id": "5f390546", "ts": "2026-10-08T00:30:07Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0417.md"}
+{"id": "78565e88", "ts": "2026-10-08T00:30:27Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a8a0455d43a3d209f"}
+{"id": "878deb99", "ts": "2026-10-08T00:45:44Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "correctness", "material": 0.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0419/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0419.md"}
+{"id": "e1faf731", "ts": "2026-10-08T00:45:55Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "af3f32d930c99709b"}
+{"id": "2b0566a9", "ts": "2026-10-08T00:49:44Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0421.md"}
+{"id": "dccf1706", "ts": "2026-10-08T00:50:26Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "af6dd107f75e895c5"}
+{"id": "30e79df9", "ts": "2026-10-08T00:57:34Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0423.md"}
+{"id": "20915d86", "ts": "2026-10-08T00:57:44Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "afbf6a90c615e2381"}
+{"id": "0a0f434b", "ts": "2026-10-08T01:44:13Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "236f995d4"}, "summary": []}
+{"id": "6a3a8063", "ts": "2026-10-08T01:44:21Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "af6ec3fbb3d9bcf01"}
+{"id": "1b1f591d", "ts": "2026-10-08T02:05:27Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0427/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0427.md"}
+{"id": "d74f8165", "ts": "2026-10-08T02:05:39Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "ac84dadbb55840730"}
+{"id": "876cae6e", "ts": "2026-10-08T02:10:35Z", "role": "adversary", "outcome": {"verdict": "REJECT", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0429.md"}
+{"id": "3d9fdc89", "ts": "2026-10-08T02:10:49Z", "role": "discard", "outcome": {"reverted": "236f995d4"}, "summary": []}
+{"id": "0754618d", "ts": "2026-10-08T02:11:04Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a58c04ad984c7da04"}
+{"id": "76a2649e", "ts": "2026-10-08T02:20:08Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0432.md"}
+{"id": "d5686a97", "ts": "2026-10-08T02:20:21Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a92fcadaf2e21f8fd"}
+{"id": "b78c5c5c", "ts": "2026-10-08T02:52:01Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "149322628"}, "summary": []}
+{"id": "ae02297c", "ts": "2026-10-08T02:52:13Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a40b04a8aa78d3e8c"}
+{"id": "615653c0", "ts": "2026-10-08T03:20:39Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0436/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0436.md"}
+{"id": "b8af51e7", "ts": "2026-10-08T03:20:50Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a61615fe78569a530"}
+{"id": "9b33c770", "ts": "2026-10-08T03:30:11Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0438.md"}
+{"id": "60eae3d9", "ts": "2026-10-08T03:30:23Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "abacfa1d4401b9cbd"}
+{"id": "d09d1427", "ts": "2026-10-08T04:16:48Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0440/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0440.md"}
+{"id": "54e5e0fd", "ts": "2026-10-08T04:17:06Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a5e3bd7e5f23c22e6"}
+{"id": "c2aa93f3", "ts": "2026-10-08T04:25:34Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0442.md"}
+{"id": "cfd62002", "ts": "2026-10-08T04:26:19Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a4b877087fb081486"}
+{"id": "f87f277e", "ts": "2026-10-08T04:42:20Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0444.md"}
+{"id": "5c430062", "ts": "2026-10-08T04:42:37Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a260d99298cbddc2e"}
+{"id": "b7cc7ed1", "ts": "2026-10-08T04:53:42Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "8d9dde896"}, "summary": []}
+{"id": "b72b822f", "ts": "2026-10-08T04:53:58Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a4ab79693ccb67c25"}
+{"id": "b51d6d2d", "ts": "2026-10-08T05:14:23Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0448/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0448.md"}
+{"id": "adf4cacc", "ts": "2026-10-08T05:14:37Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a5302551d56f54ca4"}
+{"id": "e2c53165", "ts": "2026-10-08T05:19:01Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0450.md"}
+{"id": "fdae0b62", "ts": "2026-10-08T05:19:50Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "ac05bbe976fdf3978"}
+{"id": "b36cdcbe", "ts": "2026-10-08T06:12:34Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0452.md"}
+{"id": "3e995647", "ts": "2026-10-08T06:12:54Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "ae0e20cf4a5ea3a6d"}
+{"id": "0566e1a6", "ts": "2026-10-08T06:58:50Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "62e1db69a"}, "summary": []}
+{"id": "658b7758", "ts": "2026-10-08T06:59:08Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "abc6d2c6807fe172d"}
+{"id": "0eccb6f2", "ts": "2026-10-08T07:33:55Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "mechanical", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0456/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0456.md"}
+{"id": "263e7719", "ts": "2026-10-08T07:34:09Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "aa98d035f349ba614"}
+{"id": "ab51a6ae", "ts": "2026-10-08T07:38:34Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "aa98d035f349ba614"}
+{"id": "1901c6f5", "ts": "2026-10-08T07:42:19Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0459.md"}
+{"id": "b560d841", "ts": "2026-10-08T07:43:29Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "af8ab9658ae97b37f"}
+{"id": "30c0ffaf", "ts": "2026-10-08T08:10:08Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0461.md"}
+{"id": "16c17456", "ts": "2026-10-08T08:10:21Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a0cb340c391aa2558"}
+{"id": "1a8b3022", "ts": "2026-10-08T08:36:39Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "c8d6014f6"}, "summary": []}
+{"id": "588b50ae", "ts": "2026-10-08T08:36:49Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "ab7c62da9a8fb6ba9"}
+{"id": "86fea164", "ts": "2026-10-08T09:01:03Z", "role": "verify", "outcome": {"verdict": "neutral", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0465/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0465.md"}
+{"id": "aa5eed1c", "ts": "2026-10-08T09:01:29Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "ae5077c4cd232597c"}
+{"id": "85c92769", "ts": "2026-10-08T09:14:17Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0467.md"}
+{"id": "3a668a0e", "ts": "2026-10-08T09:15:02Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a94b381bf98cf2d6e"}
+{"id": "a2a3cf62", "ts": "2026-10-08T09:34:18Z", "role": "verify", "outcome": {"verdict": "neutral", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0469/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0469.md"}
+{"id": "514374d0", "ts": "2026-10-08T09:34:57Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a7d4b03a86196a900"}
+{"id": "a0a8b175", "ts": "2026-10-08T09:58:53Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0471.md"}
+{"id": "7c6b410d", "ts": "2026-10-08T09:59:36Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "a0577e5991acc16fd"}
+{"id": "8ccee165", "ts": "2026-10-08T11:07:31Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0473.md"}
+{"id": "cf36840f", "ts": "2026-10-08T11:08:00Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a25c0d15601362604"}
+{"id": "a836f85c", "ts": "2026-10-08T11:29:27Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "474dadd2a"}, "summary": []}
+{"id": "e3a338dd", "ts": "2026-10-08T11:30:02Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a8ea7c7a85cb6b621"}
+{"id": "8e3f884e", "ts": "2026-10-08T11:50:03Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0477/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0477.md"}
+{"id": "270c1709", "ts": "2026-10-08T11:50:21Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a6e1348b8edef85e4"}
+{"id": "3382db53", "ts": "2026-10-08T12:06:40Z", "role": "adversary", "outcome": {"verdict": "REVERIFY", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0479.md"}
+{"id": "d757a85f", "ts": "2026-10-08T12:07:07Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a9e896236a124f1e5"}
+{"id": "6ea65cfd", "ts": "2026-10-08T12:32:51Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0481/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0481.md"}
+{"id": "9551d231", "ts": "2026-10-08T12:33:13Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a1405ffb2ea955f55"}
+{"id": "be677075", "ts": "2026-10-08T12:40:53Z", "role": "adversary", "outcome": {"verdict": "PASS", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0483.md"}
+{"id": "767b35e6", "ts": "2026-10-08T12:41:59Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "afbbb8ebca10ab870"}
+{"id": "7cd8c8f9", "ts": "2026-10-08T13:08:58Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0485.md"}
+{"id": "adada63b", "ts": "2026-10-08T13:09:17Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a147fe7ba6b051f0a"}
+{"id": "56aa7ebf", "ts": "2026-10-08T13:43:49Z", "role": "apply", "outcome": {"outcome": "committed", "commit": "28fc68011"}, "summary": []}
+{"id": "f211990d", "ts": "2026-10-08T13:44:00Z", "role": "dispatch", "outcome": {"of": "verify"}, "summary": [], "agent_id": "a5cef78445b58a8dc"}
+{"id": "6bf0a6ee", "ts": "2026-10-08T14:38:29Z", "role": "verify", "outcome": {"verdict": "verified", "evidence_level": "independent", "claim": {"kind": "objective", "material": 1.0}, "report": ".nsight/context/report.md", "artifacts": [".nsight/artifacts/0489/result.txt"]}, "summary": [], "summary_pointer": ".nsight/summaries/0489.md"}
+{"id": "8649031d", "ts": "2026-10-08T14:38:53Z", "role": "dispatch", "outcome": {"of": "adversary"}, "summary": [], "agent_id": "a156715a7e7251edb"}
+{"id": "e9bb0157", "ts": "2026-10-08T14:49:11Z", "role": "adversary", "outcome": {"verdict": "FLAG", "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0491.md"}
+{"id": "516dacd4", "ts": "2026-10-08T14:50:07Z", "role": "dispatch", "outcome": {"of": "propose"}, "summary": [], "agent_id": "aab07011baf24f28f"}
+{"id": "569bf494", "ts": "2026-10-08T15:21:10Z", "role": "propose", "outcome": {"proposal": {"requires_confirmation": false, "intent": "advance", "domain": "cuda"}, "report": ".nsight/context/report.md"}, "summary": [], "summary_pointer": ".nsight/summaries/0493.md"}
+{"id": "8a481bf8", "ts": "2026-10-08T15:21:32Z", "role": "dispatch", "outcome": {"of": "apply"}, "summary": [], "agent_id": "a0eb07c84753ff335"}

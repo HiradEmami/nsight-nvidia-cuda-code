@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# OpenRouter's OpenAI-compatible endpoint (Responses API).
+name = "openrouter"
+upstream = "https://openrouter.ai/api"
+path = "/v1"
+credentials = ["api-key"]
+cost = "reported"  # OpenRouter's usage object carries the cost of each response

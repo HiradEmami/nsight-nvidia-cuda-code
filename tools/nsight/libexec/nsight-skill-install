@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Installs an operator-provided skill into $NSIGHT_HOME/skills/<name>/ by rsyncing
+# the source tree. Built artifacts (venvs, bundles) are excluded — skills bootstrap
+# any host-native artifacts inside the container on first use.
+# Usage: nsight-skill-install <src-path> [<name>]
+set -euo pipefail
+
+NSIGHT_HOME="${NSIGHT_HOME:-$HOME/.nsight}"
+SKILLS="$NSIGHT_HOME/skills"
+
+SRC="${1:?Usage: nsight-skill-install <src-path> [<name>]}"
+NAME="${2:-$(basename "$SRC")}"
+
+# The names bin/nsight mounts (_agent_volumes). It refuses `.` and `..`, which name skills/ itself.
+if ! [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    printf 'nsight-skill-install: invalid skill name %q: it is [A-Za-z0-9][A-Za-z0-9._-]*; pass one as <name>\n' "$NAME" >&2
+    exit 1
+fi
+
+DEST="$SKILLS/$NAME"
+
+echo "Installing skill '$NAME' from $SRC"
+mkdir -p "$DEST"  # nsight-lint: ok DEST is ~/.nsight/skills/<name>, the operator's own
+rsync -a --delete --exclude='.venv' --exclude='.venv-version' --exclude='dist/' "$SRC/" "$DEST/"  # nsight-lint: ok as above
+
+if [ -f "$DEST/SKILL.md" ]; then
+    echo "Installed skill '$NAME'."
+else
+    echo "Installed '$NAME' (no SKILL.md found — agent may not auto-discover it)."
+fi

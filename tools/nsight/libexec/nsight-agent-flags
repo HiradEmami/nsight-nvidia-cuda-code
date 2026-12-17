@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# The podman flags that confine the agent container, one per line, and Nsight AI Agent's image names.
+#
+#   nsight-agent-flags pod          flags for `podman pod create`
+#   nsight-agent-flags container    flags for `podman run` of the agent
+#   nsight-agent-flags image agent  the agent image's name (harness/images/agent)
+#   nsight-agent-flags image proxy  the proxy image's name (harness/images/proxy)
+#
+# The proxy's iptables rule accepts every packet from the tinyproxy uid, so any process in the
+# agent that can setuid() to that uid has unfiltered egress. The agent therefore holds no
+# capability (it cannot setuid), cannot regain one (no-new-privileges), and is not root. These
+# are the only flags `nsight` gives the agent container: nothing adds a capability back, and the
+# tests (tests/test_agent_container_flags.py, harness/egress-uid-test.sh) hold them to that.
+#
+# NSIGHT_UID is nsight-user's uid in the agent image (harness/images/agent/Dockerfile).
+NSIGHT_UID=1001
+
+case "${1:-}" in
+pod)
+    # Map the operator's own uid to nsight-user, so the clone and history the operator owns are
+    # writable by a non-root agent with no capability to override file permissions. Rootless
+    # podman takes --userns on the pod, not on a container that joins it.
+    printf '%s\n' "--userns=keep-id:uid=${NSIGHT_UID},gid=${NSIGHT_UID}"
+    ;;
+container)
+    printf '%s\n' \
+        "--cap-drop=ALL" \
+        "--security-opt=no-new-privileges" \
+        "--user=${NSIGHT_UID}:${NSIGHT_UID}" \
+        "--security-opt=label=disable"
+    # label=disable: with SELinux enforcing, the clone and history bind mounts
+    # would otherwise need relabelling (:z) on the operator's own directories.
+    ;;
+image)
+    case "${2:-}" in
+    agent) echo nsight-agent-base ;;
+    proxy) echo nsight-proxy ;;
+    *) echo "usage: nsight-agent-flags image agent|proxy" >&2; exit 2 ;;
+    esac
+    ;;
+*)
+    echo "usage: nsight-agent-flags pod|container|image agent|proxy" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,1498 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# nsight — CUDA Auto-Optimize launcher
+#
+# Usage: nsight help [<command> [<verb>]]
+
+set -euo pipefail
+
+LIBEXEC_DIR="${NSIGHT_LIBEXEC:-$HOME/.local/libexec/nsight}"
+NSIGHT_HOME="${NSIGHT_HOME:-$HOME/.nsight}"
+SESSIONS_DIR="${NSIGHT_SESSIONS:-$HOME/.nsight-sessions}"
+# Absolute: git runs in other directories (`git -C "$source" fetch "$session_dir/.git"`).
+case "$NSIGHT_HOME" in /*) ;; *) NSIGHT_HOME="$PWD/$NSIGHT_HOME" ;; esac
+case "$SESSIONS_DIR" in /*) ;; *) SESSIONS_DIR="$PWD/$SESSIONS_DIR" ;; esac
+# Every libexec program reads these: they see the same absolute directories.
+export NSIGHT_HOME NSIGHT_SESSIONS="$SESSIONS_DIR"
+
+DETACH_KEYS="ctrl-\\,ctrl-q"
+HEADLESS=false  # `nsight session create --headless`: start the agent in the background, no terminal
+CREATING=""     # the session `nsight session create` is making, until its agent container starts
+
+die() { echo "nsight: $*" >&2; exit 1; }
+
+# ── Nsight AI Agent's own images ──────────────────────────────────────────────
+
+# Set IMAGE_AGENT and IMAGE_PROXY (named by libexec/nsight-agent-flags) and check both are built.
+_require_images() {
+    local missing=0
+    IMAGE_AGENT=$("$LIBEXEC_DIR/nsight-agent-flags" image agent) \
+        && IMAGE_PROXY=$("$LIBEXEC_DIR/nsight-agent-flags" image proxy) \
+        || die "$LIBEXEC_DIR/nsight-agent-flags names no images — run: make -C harness reinstall"
+    podman image exists "$IMAGE_PROXY" 2>/dev/null || { echo "nsight: image '$IMAGE_PROXY' not found — run: make -C harness build" >&2; missing=1; }
+    podman image exists "$IMAGE_AGENT" 2>/dev/null || { echo "nsight: image '$IMAGE_AGENT' not found — run: make -C harness build" >&2; missing=1; }
+    [ "$missing" -eq 0 ] || exit 1
+}
+
+# ── agent container confinement ───────────────────────────────────────────────
+
+# Fill the caller's `agent_flags` (container) or `pod_flags` (pod) array from
+# libexec/nsight-agent-flags, the one place that says how the agent is confined. Declare the
+# array `local` in the caller first.
+_load_flags() {
+    local group="$1" line
+    local -a got=()
+    while IFS= read -r line; do got+=("$line"); done < <("$LIBEXEC_DIR/nsight-agent-flags" "$group")
+    [ "${#got[@]}" -gt 0 ] || die "$LIBEXEC_DIR/nsight-agent-flags printed no $group flags — run: make -C harness reinstall"
+    if [ "$group" = pod ]; then pod_flags=("${got[@]}"); else agent_flags=("${got[@]}"); fi
+}
+
+# The resource limits of container $1 (agent|proxy) into limit_flags: what the host can apply
+# (nsight-pod-limits warns about the rest). A bad $NSIGHT_HOME/config.json stops here.
+_load_limits() {
+    local line out
+    out=$("$LIBEXEC_DIR/nsight-pod-limits" "$1") || exit 1
+    limit_flags=()
+    while IFS= read -r line; do if [ -n "$line" ]; then limit_flags+=("$line"); fi; done <<<"$out"
+}
+
+# ── read-only data mounts ─────────────────────────────────────────────────────
+
+# Resolve a --mount spec "<host>[:<container>]" to a "host:container" pair (echoed).
+# Host must exist; resolved absolute. Container defaults to the same absolute path
+# (docker-style) and must be absolute — a home-relative cache (e.g. the container's
+# ~/.cache) needs the explicit container path since host $HOME != /home/nsight-user.
+# Mounts are ALWAYS read-only at run time (see _agent_volumes); no :ro/:rw is
+# accepted here — a writable host mount would bypass the clone/accept write-isolation.
+_resolve_mount() {
+    local spec="$1" host container
+    host="${spec%%:*}"
+    if [ "$spec" = "$host" ]; then
+        container=""                       # no colon → container defaults to host path
+    else
+        container="${spec#*:}"
+    fi
+    case "$container" in
+        *:*) die "--mount takes <host>[:<container>] only — no mode/option suffix (mounts are always read-only): '$spec'" ;;
+    esac
+    [ -e "$host" ] || die "--mount host path not found: $host"
+    host=$(realpath "$host") || die "--mount cannot resolve host path: $host"
+    [ -z "$container" ] && container="$host"
+    case "$container" in
+        /*) : ;;
+        *) die "--mount container path must be absolute: '$container' (in '$spec')" ;;
+    esac
+    # What every launch mounts (nsight-hostrec mounts) is checked now, before the session is made.
+    _hostrec check-mount "$host" "$container" 2>&1 | sed 's/^nsight: /nsight: --mount /' >&2
+    [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+    printf '%s:%s\n' "$host" "$container"
+}
+
+# A session's metadata (source, branch, mounts, integrations): on the host, outside the
+# clone the agent writes, so nothing the agent does changes what the host reads. Every launch
+# mounts it read-only at .nsight/host.json.
+_host_json() {
+    printf '%s/sessions/%s/host.json' "$NSIGHT_HOME" "$1"
+}
+
+# ── session aliases ───────────────────────────────────────────────────────────
+#
+# A session's name is generated and never changes: its clone, branch, container path,
+# conversation history and remote state are all keyed by it. An alias is an optional second
+# name in host.json, for the operator. Names and aliases share one namespace, and every
+# <name> argument takes either.
+
+# libexec/nsight-hostrec: the host's records of its sessions.
+_hostrec() {
+    "$LIBEXEC_DIR/nsight-hostrec" "$@"
+}
+
+# One field of session $1's host record, validated (libexec/nsight_hostrec.py), or nothing.
+# Every reader of host.json in this script goes through this: the record is a file the operator
+# may edit by hand, and a field could hold anything (an escape sequence, a shell command).
+_host_field() {
+    _hostrec field "$1" "$2" 2>/dev/null || true
+}
+
+# The session whose alias is $1, or nothing (only validated aliases count).
+_alias_owner() {
+    _hostrec alias-owner "$1" 2>/dev/null || true
+}
+
+# The session a <name> argument names: a session's name, else the session with that alias.
+# Anything else comes back unchanged, for the caller's own "not found".
+_session_arg() {
+    local owner=""
+    [ -d "$SESSIONS_DIR/$1" ] || owner=$(_alias_owner "$1")
+    printf '%s\n' "${owner:-$1}"
+}
+
+# Die unless $2 can become session $1's alias: a valid name that no session has as its name
+# or alias. $1 is empty for a session not created yet. The write (nsight_hostrec.update) checks it
+# again under a lock: this is the early message, before a create clones.
+_check_alias() {
+    local name="$1" alias="$2" owner
+    _hostrec check-name "$alias" 2>/dev/null \
+        || die "invalid alias '$alias': 3-64 lowercase letters, digits and hyphens, starting with a letter"
+    [ ! -d "$SESSIONS_DIR/$alias" ] || die "'$alias' is already a session's name"
+    owner=$(_alias_owner "$alias")
+    [ -z "$owner" ] || [ "$owner" = "$name" ] || die "'$alias' is already the alias of session '$owner'"
+}
+
+# Set session $1's alias to $2, or remove it when $2 is empty. In place, so a running
+# session's read-only mount of host.json sees it.
+_set_session_alias() {
+    if [ -n "$2" ]; then _hostrec set "$1" alias "$2"; else _hostrec unset "$1" alias; fi
+}
+
+# The agent backend session $1 runs: claude (also when host.json names none) or codex.
+_session_backend() {
+    local err backend
+    err=$(_host_field "$1" backend_error)
+    [ -z "$err" ] || { echo "nsight: $err" >&2; return 1; }
+    backend=$(_host_field "$1" backend)
+    printf '%s\n' "${backend:-claude}"
+}
+
+# Record in host.json which integrations are set up on this host, and whether operator email is:
+# each integration that names a `configured` file (a `nsight configure` record under $NSIGHT_HOME) is set
+# up when it exists, and one that names none (the host's own hardware) when its offline status
+# says ok; notify when its settings file exists. No network: whether
+# one works is found out when the session uses it. Runs once before every launch, before the
+# brokers start (nsight-session-helpers starts those the record names), so a later
+# `nsight configure` reaches the session at its next start. The agent offers only these substrates.
+_record_integrations() {
+    "$LIBEXEC_DIR/nsight-integrations" set-up 2>/dev/null | _hostrec record-integrations "$1"
+}
+
+# Say so when a session's jobs get an older tools bundle than the current one: a session
+# keeps the bundle it was given until its environment is set again.
+_tools_current() {
+    python3 "$LIBEXEC_DIR/nsight_environment.py" stale "$1" || true
+}
+
+# ── session environment ──────────────────────────────────────────────────────
+
+# The session's environment, host side: `check REF` refuses a reference without its registry;
+# `record NAME REF` writes the host's record, which the agent gets read-only.
+# Refuses a podman older than the one Nsight AI Agent needs, with the one line that says so.
+_podman_version() { python3 "$LIBEXEC_DIR/nsight_podman.py" check; }
+_environment() {
+    python3 "$LIBEXEC_DIR/nsight_environment.py" "$@"
+}
+
+# Refuse a GPU the substrate's integration does not offer (its check-gpu handler, when it has one).
+_substrate_gpu_offered() {
+    local handler
+    handler=$("$LIBEXEC_DIR/nsight-integrations" check-gpu "$1" 2>/dev/null) || return 0
+    "$handler" "$2"
+}
+
+# ── pod lifecycle helpers ─────────────────────────────────────────────────────
+
+# Start the pod for POD_STEM ($1). SESSION ($2, default POD_STEM) owns the provider files: the
+# review pod ("<name>-review") uses the session's. The provider's environment file and its
+# allowlist fragment are written first, so a missing configuration stops here, before any pod.
+_pod_start() {
+    local name="$1"
+    local session="${2:-$1}"
+    local pod_name="nsight-${name}"
+    local proxy_name="${pod_name}-proxy"
+
+    local backend; backend=$(_session_backend "$session") || exit 1
+    # The review pod's proxy is not counted: --review keeps an inference budget from applying to it,
+    # and writes its routes to routes.review.json, so the session proxy's routes stay as they are.
+    local prepare=(prepare "$session" "$backend")
+    local routes="${NSIGHT_HOME}/sessions/${session}/routes.json"
+    if [ "$name" != "$session" ]; then
+        prepare+=(--review)
+        routes="${NSIGHT_HOME}/sessions/${session}/routes.review.json"
+    fi
+    "$LIBEXEC_DIR/nsight-provider" "${prepare[@]}" || exit 1
+
+    local pod_flags=()
+    _load_flags pod
+    _save_egress "$pod_name" "$session"  # a pod left behind: --replace removes it
+    podman pod create \
+        --name "$pod_name" \
+        --replace \
+        "${pod_flags[@]}" \
+        >/dev/null
+
+    local op_allow="$NSIGHT_HOME/allowlist"
+    local allow_vol=()
+    [ -f "$op_allow" ] && allow_vol=(-v "$op_allow:/etc/tinyproxy/allowlist.operator:ro")
+    allow_vol+=(-v "${NSIGHT_HOME}/sessions/${session}/allowlist.derived:/etc/tinyproxy/allowlist.derived:ro")
+    # The credential proxy's routes and the agent's credential: mounted into the proxy
+    # container only. The agent container never gets either (see _agent_volumes).
+    allow_vol+=(-v "${routes}:/etc/credproxy/routes.json:ro")
+    # The session proxy's token counters: credproxy writes counts.json there, and the agent
+    # reads it through its read-only meters mount. The review pod's proxy is not counted.
+    [ "$name" = "$session" ] \
+        && allow_vol+=(-v "${NSIGHT_HOME}/sessions/${session}/meters/inference:/var/lib/nsight-counters:rw")
+    # A login (oauth) is rewritten by the proxy when it refreshes, so its directory is writable.
+    local cred_mode=ro
+    grep -q '"kind": "oauth"' "$routes" 2>/dev/null && cred_mode=rw
+    allow_vol+=(-v "${NSIGHT_HOME}/credentials/${backend}:/credentials/${backend}:${cred_mode}")
+    # What an integration's route reads (the proxy mints a token from an account): that
+    # credentials directory, read-only, as the route's credentials_file names it. The
+    # provider's own is mounted above (writable for a login).
+    local cdir
+    while IFS= read -r cdir; do
+        allow_vol+=(-v "${NSIGHT_HOME}/credentials/${cdir}:/credentials/${cdir}:ro")
+    done < <(_hostrec route-dirs "$routes" "$backend")
+
+    local limit_flags=()
+    _load_limits proxy
+    podman run -d \
+        --pod "$pod_name" \
+        --name "$proxy_name" \
+        --user 0:0 \
+        --cap-add NET_ADMIN \
+        "${limit_flags[@]+"${limit_flags[@]}"}" \
+        "${allow_vol[@]+"${allow_vol[@]}"}" \
+        "$IMAGE_PROXY" \
+        >/dev/null
+
+    # Ready means credproxy is serving. The entrypoint starts it only after the iptables and
+    # ip6tables DROP rules are installed, and it exits (never reports ready) when a login cannot be used. The agent
+    # starts after this, never before.
+    local i
+    for ((i = 0; i < 50; i++)); do  # 10 s: a login may have to refresh first
+        podman exec "$proxy_name" test -f /run/credproxy/ready 2>/dev/null \
+            && { _check_limits_applied "$proxy_name" "${limit_flags[@]+"${limit_flags[@]}"}"; return 0; }
+        [ "$(podman inspect -f '{{.State.Running}}' "$proxy_name" 2>/dev/null)" = true ] || break
+        sleep 0.2
+    done
+    echo "nsight: the credential proxy (credproxy) in the proxy container did not become ready; its log:" >&2
+    podman logs --tail 10 "$proxy_name" >&2 || true
+    _pod_teardown "$name" "$session"
+    exit 1
+}
+
+# Warn when container $1 was given a --memory (in the remaining arguments) its cgroup does not
+# hold: a host without working cgroup delegation drops it silently, and the container then reads
+# no limit or its parent's. The agent's limits take the same path as the proxy's, so the proxy
+# speaks for both.
+_check_limits_applied() {
+    local container="$1" flag size bytes got; shift
+    for flag in "$@"; do if [[ "$flag" == --memory=* ]]; then size="${flag#--memory=}"; fi; done
+    [ -n "${size:-}" ] || return 0
+    case "$size" in
+        *b) bytes=${size%b} ;;
+        *k) bytes=$(( ${size%k} << 10 )) ;;
+        *m) bytes=$(( ${size%m} << 20 )) ;;
+        *g) bytes=$(( ${size%g} << 30 )) ;;
+        *)  return 0 ;;
+    esac
+    got=$(podman exec "$container" cat /sys/fs/cgroup/memory.max 2>/dev/null)
+    # The kernel rounds memory.max down to a page.
+    [[ "$got" =~ ^[0-9]+$ ]] && (( bytes - got >= 0 && bytes - got < 1 << 20 )) && return 0
+    echo "nsight: warning: podman did not apply the pod's resource limits on this host (memory.max is ${got:-unreadable}, not $bytes); the agent runs without them" >&2
+}
+
+# Stop and remove pod $1 (a session's, or its review pod) of session $2 (default $1), keeping
+# its proxy's logs first.
+_pod_teardown() {
+    local name="$1"
+    local session="${2:-$1}"
+    local pod_name="nsight-${name}"
+    # Both print the pod's ID on stdout: the operator does not need it.
+    podman pod stop "$pod_name" >/dev/null 2>&1 || true
+    _save_egress "$pod_name" "$session"
+    podman pod rm   "$pod_name" >/dev/null 2>&1 || true
+    _integration_sessions stop "$name"
+    _forward_sockets stop "$name"
+}
+
+# The egress record of pod $1 (session $2), copied out of its proxy container before the pod is
+# removed: tinyproxy's log (every host the agent asked for, refused ones included) and the
+# proxy's own output (credproxy's line per model call), into
+# $NSIGHT_HOME/sessions/<session>/egress/<UTC time>-<pod>/. Each file holds at most its newest
+# 8 MiB; the session keeps its newest 64 MiB of them. Nothing to keep without a proxy container.
+EGRESS_FILE_BYTES=$((8 << 20))
+EGRESS_SESSION_KIB=$((64 << 10))
+_save_egress() {
+    local pod_name="$1" session="$2" proxy="$1-proxy" root dir
+    podman container exists "$proxy" 2>/dev/null || return 0
+    root="$NSIGHT_HOME/sessions/$session/egress"
+    dir="$root/$(date -u +%Y%m%dT%H%M%SZ)-${pod_name#nsight-}"
+    mkdir -p "$dir" || return 0
+    podman cp "$proxy:/var/log/tinyproxy/." "$dir/" 2>/dev/null || true
+    podman logs "$proxy" 2>&1 | tail -c "$EGRESS_FILE_BYTES" > "$dir/proxy.log" || true
+    # Oldest first by name (the UTC time leads); drop them while the session holds too much.
+    local d total
+    total=$(du -sk "$root" 2>/dev/null | cut -f1)
+    for d in "$root"/*/; do
+        [ "${total:-0}" -gt "$EGRESS_SESSION_KIB" ] && [ "${d%/}" != "$dir" ] || break
+        total=$(( total - $(du -sk "$d" | cut -f1) ))
+        rm -rf "$d"
+    done
+}
+
+# The session helpers, operator email's and the installed integrations', for session $2
+# (libexec/nsight-session-helpers).
+_integration_sessions() {
+    "$LIBEXEC_DIR/nsight-session-helpers" "$@"
+}
+
+# Where podman runs in a VM (macOS) a container cannot connect to a host socket: the session's
+# broker sockets are forwarded into the VM, and the agent gets the forwarded directory mounted
+# (nsight-socket-forward). It does nothing elsewhere. A failure is said and never stops a launch.
+_forward_sockets() {
+    "$LIBEXEC_DIR/nsight-socket-forward" "$@" || true
+}
+
+_agent_running() {
+    local name="$1"
+    podman ps -q --filter "name=^nsight-${name}-agent\$" 2>/dev/null | grep -q .
+}
+
+# Session backend $1 (claude|codex) needs its model provider and credential configured
+# (`nsight configure claude|codex`); a session cannot start without them. Checked by each launcher.
+_require_provider() {
+    "$LIBEXEC_DIR/nsight-provider" check "$1" || exit 1
+}
+
+# The agent's transcript directory on the host, $NSIGHT_HOME/projects/<slug>, where <slug> is
+# what Claude Code makes of the session's container working directory. Only this session's
+# directory is mounted into its agent. Dies when it is a symlink or not a directory.
+_transcript_dir() {
+    local dir
+    dir=$(_hostrec projects-dir "$1") || exit 1
+    mkdir -p "${NSIGHT_HOME}/projects"
+    [ -L "${NSIGHT_HOME}/projects" ] && die "${NSIGHT_HOME}/projects is a symlink; refusing to mount it"
+    [ -L "$dir" ] && die "$dir is a symlink (made by an agent?); remove it, then retry"
+    [ -e "$dir" ] || mkdir -m 700 "$dir"
+    [ -d "$dir" ] || die "$dir is not a directory"
+    _hostrec private-dir "$dir" 2>/dev/null || die "$dir changed under us (a symlink?); retry"
+    printf '%s\n' "${dir##*/}"
+}
+
+# The session's meters directory on the host, $NSIGHT_HOME/sessions/<name>/meters: each broker
+# writes its cost reading there (<meter>.json, renamed into place), and the agent reads them
+# through a read-only mount at .nsight/meters. Its inference/ directory holds the session proxy's
+# token counters (counts.json), which credproxy writes through a mount of its own. Made before
+# the session's brokers and pod start, so a first reading lands. Dies when either directory is
+# a symlink or not a directory.
+_meters_dir() {
+    local dir
+    for dir in "${NSIGHT_HOME}/sessions/$1/meters" "${NSIGHT_HOME}/sessions/$1/meters/inference"; do
+        [ -L "$dir" ] && die "$dir is a symlink; remove it, then retry"
+        [ -e "$dir" ] || mkdir -m 700 "$dir"
+        [ -d "$dir" ] || die "$dir is not a directory"
+        _hostrec private-dir "$dir" 2>/dev/null || die "$dir changed under us (a symlink?); retry"
+    done
+}
+
+# Append the agent container's volume flags to the caller's `vol_args` array (declared by
+# the caller; filled in place, never passed through text, so no name can split into extra
+# arguments). $2 is the session clone's mount mode: rw for the session agent, ro for `nsight
+# session review` — the review reads the session and must not change it (the kernel enforces
+# what the prompt asks). Conversation history stays rw: the review writes its own transcript
+# there.
+_agent_volumes() {
+    local name="$1"
+    local mode="${2:-rw}"
+    local slug
+    slug=$(_transcript_dir "$name") || exit 1
+
+    vol_args+=(
+        -v "${SESSIONS_DIR}/${name}:/home/nsight-user/.nsight-sessions/${name}:${mode}"
+        -v "${NSIGHT_HOME}/projects/${slug}:/home/nsight-user/.claude/projects/${slug}:rw"
+        # The provider environment the host wrote for this session (`nsight-provider prepare`):
+        # the host's copy, never the clone's.
+        -v "${NSIGHT_HOME}/sessions/${name}/provider.env:/etc/nsight/provider.env:ro"
+    )
+    # A Codex session's provider config, and what integrations give the agent (a URL, a
+    # placeholder token), rendered by the same command.
+    [ -f "${NSIGHT_HOME}/sessions/${name}/codex.toml" ] \
+        && vol_args+=(-v "${NSIGHT_HOME}/sessions/${name}/codex.toml:/etc/nsight/codex.toml:ro")
+    [ -d "${NSIGHT_HOME}/sessions/${name}/env.d" ] \
+        && vol_args+=(-v "${NSIGHT_HOME}/sessions/${name}/env.d:/etc/nsight/env.d:ro")
+
+    # Where the session's broker sockets are forwarded into the podman VM, the agent gets that
+    # directory, and its broker clients connect there (NSIGHT_BROKER_SOCKET_DIR).
+    local _socks
+    _socks=$("$LIBEXEC_DIR/nsight-socket-forward" mounts "$name" 2>/dev/null) || _socks=""
+    if [ -n "$_socks" ] && [ "$mode" = rw ]; then
+        vol_args+=(-v "${_socks}:/run/nsight-sockets:ro" -e NSIGHT_BROKER_SOCKET_DIR=/run/nsight-sockets)
+    fi
+
+    # Mount operator-installed skills into the session's project-level .claude/skills/
+    # so Claude Code finds them as project-scoped skills (checked before user-level).
+    # Image-baked skills remain undisturbed in ~/.claude/skills/.
+    # The skills are in the agent's clone: podman would follow a symlink it planted there
+    # (.nsight, .nsight/skills, a skill) and mount whatever host directory it names. So none on
+    # the way may be a symlink, and none is mounted while the session's agent runs (a review
+    # launch), when it could swap one in after this check. A skill's name is the agent's to
+    # choose: only plain names ([A-Za-z0-9][A-Za-z0-9._-]*) become a mount spec.
+    local skills="${SESSIONS_DIR}/${name}/.nsight/skills" _skill _base
+    if [ -d "$skills" ] && [ ! -L "${SESSIONS_DIR}/${name}/.nsight" ] && [ ! -L "$skills" ] \
+            && ! _agent_running "$name"; then
+        for _skill in "$skills"/*/; do
+            _skill="${_skill%/}"
+            [ -d "$_skill" ] && [ ! -L "$_skill" ] || continue
+            _base="${_skill##*/}"
+            if ! [[ "$_base" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+                printf 'nsight: skill %q not mounted: its name is not [A-Za-z0-9._-]\n' "$_base" >&2
+                continue
+            fi
+            vol_args+=(-v "${_skill}:/home/nsight-user/.nsight-sessions/${name}/.claude/skills/${_base}:${mode}")
+        done
+    fi
+
+    # Files the host writes and the session only reads: the session's environment, and the
+    # session's metadata (its mounts, which the next launch attaches, and its integrations).
+    # The host's copy of the environment record, never the clone's (a symlink there would
+    # mount the file it names, e.g. a private key, into the agent).
+    local env_json="${NSIGHT_HOME}/sessions/${name}/environment.json" sj _m
+    sj=$(_host_json "$name")
+    if [ -f "$env_json" ]; then
+        vol_args+=(-v "${env_json}:/home/nsight-user/.nsight-sessions/${name}/.nsight/environment.json:ro")
+    fi
+    vol_args+=(-v "${sj}:/home/nsight-user/.nsight-sessions/${name}/.nsight/host.json:ro")
+    # The brokers' cost readings: a directory, so the agent sees each reading renamed into it.
+    _meters_dir "$name"
+    vol_args+=(-v "${NSIGHT_HOME}/sessions/${name}/meters:/home/nsight-user/.nsight-sessions/${name}/.nsight/meters:ro")
+    # The preset's list prices, which `nsight-provider prepare` writes for a priced preset: the
+    # host's copy, a regular file only.
+    local prices="${NSIGHT_HOME}/sessions/${name}/prices.json"
+    if [ -f "$prices" ] && [ ! -L "$prices" ]; then
+        vol_args+=(-v "${prices}:/home/nsight-user/.nsight-sessions/${name}/.nsight/prices.json:ro")
+    fi
+
+    # Operator-chosen read-only data mounts (host.json `mounts`) — e.g. a model
+    # weight cache, a datasets dir. Always :ro: a writable host mount would bypass
+    # the clone/accept write-isolation. Re-attached identically on create/resume/review,
+    # each host path re-checked and resolved now (nsight-hostrec mounts), NUL-separated.
+    if [ -f "$sj" ]; then
+        while IFS= read -r -d '' _m; do
+            [ -n "$_m" ] && vol_args+=(-v "$_m")
+        done < <(_hostrec mounts "$name" || true)
+    fi
+
+    # No FUSE device and no GPU or CDI device: the agent runs nothing privileged, and GPU
+    # jobs run outside its container.
+}
+
+_detach_check() {
+    local name="$1" rc="${2:-0}"
+    # An abrupt podman detach (ctrl-\ ctrl-q) stops forwarding the PTY without
+    # letting Claude Code emit its own exit resets, so the input/display modes it
+    # enabled (DECSET) stay latched on the operator's real terminal. Emit the
+    # matching resets (DECRST) ourselves. Resetting a mode that wasn't set is a
+    # no-op, so this is safe regardless of which renderer/features were active.
+    printf '\e[?1000l' 2>/dev/null || true  # disable mouse click tracking
+    printf '\e[?1002l' 2>/dev/null || true  # disable button-event mouse tracking
+    printf '\e[?1003l' 2>/dev/null || true  # disable any-event mouse tracking
+    printf '\e[?1006l' 2>/dev/null || true  # disable SGR extended mouse mode
+    printf '\e[?1007l' 2>/dev/null || true  # disable alternate-scroll mode
+    printf '\e[?1004l' 2>/dev/null || true  # disable focus in/out reporting
+    printf '\e[?2004l' 2>/dev/null || true  # disable bracketed paste
+    printf '\e[?1049l' 2>/dev/null || true  # exit alternate screen
+    tput cnorm 2>/dev/null || true           # restore cursor visibility
+    tput sgr0  2>/dev/null || true           # reset text attributes
+    # An agent that stopped with an error keeps what it printed on screen (an entrypoint
+    # message is often all there is), with its exit status after it. Otherwise wipe any TUI
+    # residue on the normal screen.
+    if [ "$rc" -ne 0 ] && ! _agent_running "$name"; then
+        printf '\nnsight: the agent exited with status %s; its output is above\n' "$rc" >&2
+    else
+        clear
+    fi
+    if _agent_running "$name"; then
+        printf '\nnsight: session running in background.\n'
+        printf 'nsight: reconnect with:  nsight session resume %s\n\n' "$name"
+    else
+        _pod_teardown "$name"
+    fi
+}
+
+# The main agent's conversation id, which `nsight session resume` resumes. Host state: the clone
+# (.nsight/) and the transcript directory are the agent's to write, and a transcript's file name
+# is its choice, so only a UUID is ever saved or passed on as --resume.
+_main_agent_id_file() {
+    printf '%s/sessions/%s/main-agent-id' "$NSIGHT_HOME" "$1"
+}
+
+_valid_agent_id() {
+    [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+}
+
+# Record $2 as session $1's main agent id.
+_write_main_agent_id() {
+    local file
+    _valid_agent_id "$2" || return 0
+    file=$(_main_agent_id_file "$1")
+    mkdir -p "$(dirname "$file")"
+    printf '%s\n' "$2" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"
+}
+
+# The id to resume: the saved main agent's, whose transcript is there. Dies otherwise.
+_resume_agent_id() {
+    local name="$1" file id="" transcript
+    file=$(_main_agent_id_file "$name")
+    [ -f "$file" ] && id=$(head -c 64 "$file" | head -1)
+    _valid_agent_id "$id" || die "session '$name' cannot be resumed: it has no saved main agent id ($file)"
+    transcript="$(_hostrec projects-dir "$name")/${id}.jsonl"
+    [ -f "$transcript" ] && [ ! -L "$transcript" ] \
+        || die "session '$name' cannot be resumed: its main agent's transcript $transcript is missing"
+    printf '%s\n' "$id"
+}
+
+# A headless start returns once the agent container is up. The agent has had
+# NSIGHT_HEADLESS_WAIT_S (default 1) seconds to fail early (an entrypoint error is often all there
+# is to see): one that did not stay up has its log shown and its pod stopped, so a script gets a
+# status that means something.
+_headless_check() {
+    local name="$1" rc="${2:-0}"
+    sleep "${NSIGHT_HEADLESS_WAIT_S:-1}"
+    if [ "$rc" -ne 0 ] || ! _agent_running "$name"; then
+        # A container podman never made (`podman run` exited 125-127) has no log: podman's own
+        # error above is what there is.
+        if podman container exists "nsight-${name}-agent" 2>/dev/null; then
+            echo "nsight: the agent did not stay up; its log:" >&2
+            podman logs --tail 20 "nsight-${name}-agent" >&2 || true
+        fi
+        _pod_teardown "$name"
+        exit 1
+    fi
+    echo "nsight: session running in background."
+    echo "nsight: attach with:  nsight session resume $name"
+}
+
+# Fill the caller's `run_args` with what `podman run` starts session $1's agent with, in pod $3,
+# the clone mounted $2 (rw, or ro for a review), up to the image: the caller adds its own
+# options before and the entrypoint's arguments after.
+_agent_run_args() {
+    local name="$1" mode="$2" pod_name="$3"
+    local backend; backend=$(_session_backend "$name") || exit 1
+
+    _require_provider "$backend"
+    local vol_args=() agent_flags=() limit_flags=()
+    _agent_volumes "$name" "$mode"
+    _load_flags container
+    _load_limits agent
+
+    run_args+=(--init
+        --pod "$pod_name"
+        --name "${pod_name}-agent"
+        --workdir "/home/nsight-user/.nsight-sessions/${name}"
+        "${agent_flags[@]}"
+        "${limit_flags[@]+"${limit_flags[@]}"}"
+        --env "NSIGHT_BACKEND=$backend"
+        "${vol_args[@]}"
+        "$IMAGE_AGENT")
+}
+
+_run_agent() {
+    local name="$1"
+    shift  # remaining args passed to the entrypoint inside the container
+    local rc=0 run_args=()
+    _agent_run_args "$name" rw "nsight-${name}"
+    run_args+=("$@")
+    if $HEADLESS; then
+        # -d with -t: the TUI gets a pty inside the container, and `nsight session resume` can attach.
+        # Podman warns of that when this script has no terminal (ssh -n, cron): the warning
+        # does not apply to the agent's own pty, so it is dropped.
+        podman run -dit "${run_args[@]}" >/dev/null \
+            2> >(grep -v 'The input device is not a TTY' >&2) || rc=$?
+        _created_check "nsight-${name}-agent" "$rc"
+        _headless_check "$name" "$rc"
+    else
+        # --sig-proxy=false: a hangup (the ssh connection dropped) reaches podman with the
+        # terminal; forwarded, it would stop the agent (exit 129) instead of leaving it running
+        # to `nsight session resume`. Keys the operator types reach the agent through the pty.
+        podman run -it --sig-proxy=false --detach-keys "$DETACH_KEYS" "${run_args[@]}" \
+            2> >(grep -v '^Error: detached from container' >&2) || rc=$?
+        _created_check "nsight-${name}-agent" "$rc"
+        _detach_check "$name" "$rc"
+    fi
+}
+
+# A session being created is one once its agent container $1 has started, even if the agent then
+# exits: it is kept. Before that, the EXIT trap removes it (_create_abandoned). `podman run`
+# exiting $2 = 125-127 is podman not running the container; any other status is the agent's own.
+_created_check() {
+    [ -n "$CREATING" ] || return 0
+    case "${2:-0}" in
+        125|126|127) _agent_started "$1" && CREATING="" ;;
+        *) CREATING="" ;;
+    esac
+    return 0
+}
+
+# Agent container $1 has been started (it may have exited since).
+_agent_started() {
+    [ "$(podman inspect -f '{{.State.StartedAt.IsZero}}' "$1" 2>/dev/null)" = false ]
+}
+
+# The terminal went away (SIGHUP) while a session was being created. An agent that started keeps
+# running, and so does its session: it is reached with `nsight session resume`. Before that, the
+# EXIT trap removes what was made, as for any other stop.
+_create_hangup() {
+    [ -z "$CREATING" ] || ! _agent_started "nsight-${CREATING}-agent" || CREATING=""
+    exit 129
+}
+
+# A create that stopped before its agent started (podman could not start the pod or a
+# container, the proxy was not ready, an interrupt) removes what it made: no session is left
+# listed, and no pod or container is left in Created.
+_create_abandoned() {
+    local rc=$?
+    [ -n "$CREATING" ] || return 0
+    echo "nsight: session $CREATING was not created; what was made for it is removed. nsight configure checks this host." >&2
+    "$LIBEXEC_DIR/nsight-session-rm" "$CREATING" --yes --force >/dev/null 2>&1 || true
+    exit $(( rc ? rc : 1 ))
+}
+
+# Review runner — always uses its own dedicated pod (nsight-<name>-review), so it
+# never touches the main session pod. Skips _detach_check (not resumable).
+_run_review_agent() {
+    local name="$1"
+    shift
+    local run_args=()
+    _agent_run_args "$name" ro "nsight-${name}-review"
+    podman run -it --detach-keys "$DETACH_KEYS" "${run_args[@]}" "$@" \
+        2> >(grep -v '^Error: detached from container' >&2) || true
+}
+
+# ── session subcommands ───────────────────────────────────────────────────────
+
+# The single entry agent — the loop orchestrator.
+NSIGHT_ENTRY_AGENT="orchestrator"
+
+cmd_session_create() {
+    local src="" base="" alias="" backend="claude" image_check=true
+    local mounts=()      # resolved "host:container" pairs (all mounted :ro at run)
+    local spec_args=()   # the session spec, passed through to nsight-session-config spec
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --branch) [ -n "${2:-}" ] || _usage_die "--branch requires a branch or tag name" session create
+                base="$2"; shift 2 ;;
+            --alias) [ -n "${2:-}" ] || _usage_die "--alias requires a name" session create
+                alias="$2"; shift 2 ;;
+            --backend) case "${2:-}" in claude|codex) backend="$2" ;;
+                           *) _usage_die "--backend requires claude or codex" session create ;; esac
+                shift 2 ;;
+            --environment) [ -n "${2:-}" ] || _usage_die "--environment requires a registry image reference" session create
+                spec_args+=("$1" "$2"); shift 2 ;;
+            --mount) [ -n "${2:-}" ] || _usage_die "--mount requires <host>[:<container>]" session create
+                mounts+=("$(_resolve_mount "$2")"); shift 2 ;;
+            --spec|--goal-context|--notes)
+                [ -n "${2:-}" ] || _usage_die "$1 requires a file" session create
+                spec_args+=("$1" "$(realpath "$2")") || die "cannot resolve path: $2"; shift 2 ;;
+            --build|--gate|--bench|--constraint|--goal|--done-when|--substrate|--max-cycles|--cost-budget)
+                [ $# -ge 2 ] || _usage_die "$1 requires a value" session create
+                spec_args+=("$1" "$2"); shift 2 ;;
+            --no-intake) spec_args+=("$1"); shift ;;
+            --no-image-check) image_check=false; shift ;;
+            --headless) HEADLESS=true; shift ;;
+            --*) _usage_die "unknown option: $1" session create ;;
+            *) src="$1"; shift ;;
+        esac
+    done
+    [ -n "$src" ] || _usage_die "missing <repo-path>" session create
+    src=$(realpath "$src") || die "cannot resolve path: $src"
+    [ -z "$alias" ] || _check_alias "" "$alias"
+    _require_provider "$backend"  # before anything is cloned
+
+    # Validate the session spec before anything is cloned or built. Every job runs in the
+    # session's environment, a registry image, so it is required; the substrate pinned later
+    # makes it runnable there.
+    local environment kind gpu inference_cap resolved
+    resolved=$(_session_config spec --check --nsight-home "$NSIGHT_HOME" --print environment \
+               --print substrate.kind --print substrate.gpu --print limits.cost_usd.inference \
+               ${spec_args[@]+"${spec_args[@]}"}) \
+        || { local rc=$?; echo "nsight: session spec rejected (see message above)" >&2; exit "$rc"; }  # 2: a flag
+    # One line per field; $(...) drops trailing empty ones, so a short read is fine.
+    { read -r environment || true; read -r kind || true; read -r gpu || true
+      read -r inference_cap || true; } <<< "$resolved"
+    # An inference budget needs the preset's prices: refused here, before anything is cloned.
+    if [ -n "$inference_cap" ]; then
+        "$LIBEXEC_DIR/nsight-provider" check-prices "$backend" "$inference_cap" || exit 1
+    fi
+    [ -n "$environment" ] || _usage_die "--environment is required: the registry image every job runs in, e.g. nvcr.io/nvidia/cuda:13.2.1-devel-ubuntu24.04" session create
+    _environment check "$environment" || exit 1
+    _podman_version || exit 1
+    # The registry is asked now, so a missing tag or an image without a login stops here and not
+    # at the first job, after the clone and a paid agent turn.
+    if $image_check; then _environment resolve "$environment" || exit 1; fi
+    _substrate_gpu_offered "$kind" "$gpu" || exit 1
+
+    [ -d "$src" ] || die "not a directory: $src"
+    git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repo: $src"
+    # Accept later runs git in it as the operator: the same rule as there.
+    _hostrec source "$src" >/dev/null || die "cannot make a session from $src"
+
+    # --branch selects the base ref to clone (a branch or tag in the source). Omitted
+    # → clone the source's current HEAD. Validate here so the failure is clear and
+    # early, not a cryptic git error mid-clone.
+    if [ -n "$base" ]; then
+        git -C "$src" show-ref --verify --quiet "refs/heads/$base" \
+            || git -C "$src" show-ref --verify --quiet "refs/tags/$base" \
+            || die "--branch '$base' is not a branch or tag in $src"
+    fi
+
+    _require_images
+
+    local name; name=$(_hostrec new-name) || exit 1
+
+    local branch="nsight/$name"
+    local git_email git_name
+    git_email=$(git -C "$src" config user.email 2>/dev/null || true)
+    git_name=$(git  -C "$src" config user.name  2>/dev/null || true)
+    # The agent's and the loop's commits need an author. Without one on this host they would fail
+    # with "Author identity unknown", so the clone gets a plain one that the operator can replace.
+    local missing=()
+    [ -n "$git_name" ] || { git_name="nsight-agent"; missing+=("user.name"); }
+    [ -n "$git_email" ] || { git_email="nsight-agent@localhost"; missing+=("user.email"); }
+    if [ "${#missing[@]}" -gt 0 ]; then
+        local what="git identity"; [ "${#missing[@]}" -eq 2 ] || what="git ${missing[0]}"
+        echo "nsight: no $what on this host: the session's commits are made as" \
+             "'$git_name <$git_email>'. To use your own, run" \
+             "\`git config --global user.name ...\` and \`git config --global user.email ...\` before" \
+             "creating a session, or in this one: \`git -C ${SESSIONS_DIR}/${name} config user.name ...\`" >&2
+    fi
+
+    CREATING="$name"
+    trap _create_abandoned EXIT
+    trap _create_hangup HUP
+    echo "nsight: cloning $src${base:+ (branch $base)}..."
+    # Exit 2: another session has the name, and what is there is not this create's to remove.
+    "$LIBEXEC_DIR/nsight-session-install" "$src" "$name" "$git_email" "$git_name" "$base" \
+        || { local rc=$?; [ "$rc" -ne 2 ] || CREATING=""; exit "$rc"; }
+    [ -z "$alias" ] || _set_session_alias "$name" "$alias"
+    _hostrec set "$name" backend "$backend"
+
+    echo ""
+    echo "nsight: session  $name"
+    [ -z "$alias" ] || echo "nsight: alias    $alias"
+    echo "nsight: branch   $branch"
+    [ "$backend" = claude ] || echo "nsight: backend  $backend"
+    echo "nsight: source   $src"
+    echo "nsight: accept   nsight session accept $name"
+    $HEADLESS || echo "nsight: detach   ctrl-\\ ctrl-q"
+    echo ""
+
+    # Snapshot skills into the session dir so the agent owns a writable copy.
+    # Excludes host-built venvs — wrong Python paths for the container.
+    if [ -d "${NSIGHT_HOME}/skills" ]; then
+        mkdir -p "${SESSIONS_DIR}/${name}/.nsight/skills"  # nsight-lint: ok create: the fresh clone, before any agent ran
+        rsync -a --exclude='.venv' --exclude='.venv-version' \
+            "${NSIGHT_HOME}/skills/" "${SESSIONS_DIR}/${name}/.nsight/skills/"
+    fi
+
+    # The session config, .nsight/session.yaml: what the spec and flags gave; the orchestrator's
+    # intake fills in the rest. Not committed to git. The spec's limits go to the host record.
+    mkdir -p "${SESSIONS_DIR}/${name}/.nsight"  # nsight-lint: ok create: the fresh clone, before any agent ran
+    _session_config spec --into "${SESSIONS_DIR}/${name}" --nsight-home "$NSIGHT_HOME" ${spec_args[@]+"${spec_args[@]}"} \
+        || die "failed to write the session config"
+
+    # The host's record of the environment, mounted read-only at .nsight/environment.json.
+    _environment record "$name" "$environment" || die "failed to record the session's environment"
+    echo "nsight: env   $environment"
+
+    # Record operator-chosen read-only data mounts (weight caches, datasets, …) so
+    # every launch (create/resume/review) re-attaches them identically.
+    if [ "${#mounts[@]}" -gt 0 ]; then
+        _hostrec set-mounts "$name" "${mounts[@]}"
+        local _m
+        for _m in "${mounts[@]}"; do echo "nsight: mount  ${_m} (ro)"; done
+    fi
+
+    _transcript_dir "$name" >/dev/null || exit 1  # refused before any pod starts
+    _meters_dir "$name"  # before the brokers start: each publishes its reading there
+    _record_integrations "$name"  # before the brokers start: they start from it
+    _pod_start "$name"
+    _integration_sessions start "$name" "${SESSIONS_DIR}/${name}"
+    _forward_sockets start "$name"
+    if [ "$backend" = codex ]; then
+        _run_agent "$name" --codex start
+    else
+        # A fresh id: the main agent keeps it through every resume, so `nsight session review`'s
+        # own transcript is never taken for it.
+        local main_id; main_id=$(_hostrec new-agent-id)
+        _write_main_agent_id "$name" "$main_id"
+        _run_agent "$name" --dangerously-skip-permissions --session-id "$main_id" \
+            --agent "$NSIGHT_ENTRY_AGENT" "Begin."
+    fi
+}
+
+# The session config tool, run on the host. Its schema module installs beside it.
+_session_config() {
+    python3 "$LIBEXEC_DIR/nsight-session-config" "$@"
+}
+
+# Refuse to start session $1's agent on a .nsight/session.yaml its tools cannot read: in the session
+# every nsight-run job would be refused, and the operator would not see why.
+_check_session_config() {
+    _session_config --root "${SESSIONS_DIR}/$1" --operator show >/dev/null \
+        || die "session '$1' is not restarted: fix ${SESSIONS_DIR}/$1/.nsight/session.yaml first (see above)"
+}
+
+cmd_session_config() {
+    [ $# -ge 1 ] || _usage_die "missing <name>" session config
+    local name; name=$(_session_arg "$1"); shift
+    _verify_session "$name"
+    [ $# -gt 0 ] || set -- show
+    # A new environment is checked first, so a reference without its registry changes
+    # nothing. The session's next pin makes it runnable on its substrate.
+    if [ "${1:-}" = set ] && [ "${2:-}" = environment ] && [ -n "${3:-}" ]; then
+        local image_check=true
+        if [ $# -eq 4 ] && [ "$4" = --no-image-check ]; then image_check=false; set -- "${@:1:3}"; fi
+        _environment check "$3" || exit 1
+        if $image_check; then _environment resolve "$3" || exit 1; fi
+    fi
+    _session_config --root "${SESSIONS_DIR}/${name}" --operator "$@" || exit $?
+    if [ "${1:-}" = set ] && [ "${2:-}" = environment ] && [ -n "${3:-}" ]; then
+        _environment record "$name" "$3" \
+            || die "the environment is $3 in .nsight/session.yaml, but its host record was not rewritten; run the same command again"
+    fi
+}
+
+cmd_session_list() {
+    "$LIBEXEC_DIR/nsight-session-list" "$@"
+}
+
+cmd_session_resume() {
+    local name=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --headless) HEADLESS=true; shift ;;
+            --*) _usage_die "unknown option: $1" session resume ;;
+            *) name=$(_session_arg "$1"); shift ;;
+        esac
+    done
+    [ -n "$name" ] || _usage_die "missing <name>" session resume
+    _verify_session "$name"
+    _require_images
+    _tools_current "$name"
+
+    if _agent_running "$name"; then
+        if $HEADLESS; then  # attaching is what a terminal is for: there is nothing to do
+            echo "nsight: session '$name' is already running."
+            return 0
+        fi
+        # Agent still running — operator detached earlier, reattach.
+        # After connecting, we trigger a genuine terminal resize (stty rows±1
+        # then restore). This causes the kernel to send SIGWINCH to the
+        # foreground process (podman attach), which updates the container PTY
+        # dimensions and forwards SIGWINCH to claude — causing a full TUI redraw.
+        # A bare kill -WINCH without a real resize leaves dimensions stale and
+        # draws a blank screen; stty properly syncs both.
+        local agent_name="nsight-${name}-agent"
+        _integration_sessions start "$name" "${SESSIONS_DIR}/${name}"
+        _forward_sockets start "$name"
+        local _rows _cols
+        _rows=$(tput lines)
+        _cols=$(tput cols)
+        echo "nsight: reattaching to running session '$name'..."
+        clear
+        (
+            sleep 0.5
+            stty rows $(( _rows - 1 )) cols "$_cols" < /dev/tty
+            sleep 0.1
+            stty rows "$_rows" cols "$_cols" < /dev/tty
+        ) &
+        local _resize_bg=$! rc=0
+        podman attach --sig-proxy=false --detach-keys "$DETACH_KEYS" "$agent_name" \
+            2> >(grep -v '^Error: detached from container' >&2) || rc=$?
+        kill "$_resize_bg" 2>/dev/null || true
+        _detach_check "$name" "$rc"
+    else
+        # Agent stopped — full restart with --resume (in the background with --headless)
+        _check_session_config "$name"
+        local backend main_id=""
+        backend=$(_session_backend "$name") || exit 1
+        echo "nsight: restarting session '$name' with --resume..."
+        _pod_teardown "$name"
+        _transcript_dir "$name" >/dev/null || exit 1  # refused before any pod starts
+        if [ "$backend" != codex ]; then
+            main_id=$(_resume_agent_id "$name") || exit 1
+        fi
+        _meters_dir "$name"  # before the brokers start: each publishes its reading there
+        _record_integrations "$name"  # before the brokers start: they start from it
+        _pod_start "$name"
+        _integration_sessions start "$name" "${SESSIONS_DIR}/${name}"
+        _forward_sockets start "$name"
+        if [ "$backend" = codex ]; then
+            _run_agent "$name" --codex resume
+            return
+        fi
+        _run_agent "$name" --dangerously-skip-permissions --agent "$NSIGHT_ENTRY_AGENT" --resume "$main_id"
+    fi
+}
+
+cmd_session_accept() {
+    [ $# -ge 1 ] || _usage_die "missing <name>" session accept
+    local name; name=$(_session_arg "$1")
+    local session_dir="$SESSIONS_DIR/$name"
+    local host_json
+    host_json=$(_host_json "$name")
+
+    _verify_session "$name"
+
+    # Every field through the validated accessor (_host_field).
+    local source branch base
+    source=$(_host_field "$name" source)
+    branch=$(_host_field "$name" branch)
+    if [ -z "$source" ]; then
+        [ -n "$(_host_field "$name" source_text)" ] \
+            || die "session '$name' has no usable source repository recorded; set \"source\" in $host_json to the repository to fetch into"
+        echo "nsight: $(_host_field "$name" source_error)" >&2
+        die "refusing to fetch session '$name' into its recorded source"
+    fi
+    # `base` is what the session branched FROM — the review/merge hints diff against it,
+    # so a session based on a feature branch shows only its own work. Absent or not a ref
+    # name → 'main'.
+    base=$(_host_field "$name" base)
+    base=${base:-main}
+
+    # Checked again at use: accept runs the operator's git, with the operator's config and
+    # hooks, in `source`, and updates `branch` there (only a fast-forward). Never a repository inside the
+    # sessions dir or NSIGHT_HOME (an agent's clone), never one whose .git is not the operator's
+    # own directory, never another branch than the session's.
+    [ "$branch" = "nsight/$name" ] || die "session '$name' records no valid branch, not nsight/$name"
+    source=$(_hostrec source "$source") || die "refusing to fetch session '$name' into its recorded source"
+
+    "$LIBEXEC_DIR/nsight-summary" "$name" || true
+    echo "nsight: fetching $branch from session '$name'..."
+    # The clone side of the fetch (upload-pack) runs in the agent's clone, as nsight-clone-git
+    # runs it: nothing the clone names executes. Only the source repo uses the operator's
+    # config. The URL is the clone's .git directory itself, never a .git file it may point to.
+    # Refused up front, with nsight-clone-git's reason (a .git that is not a directory, a git
+    # too old to run safely), rather than as a bare upload-pack failure mid-fetch.
+    "$LIBEXEC_DIR/nsight-clone-git" "$session_dir" rev-parse --git-dir >/dev/null \
+        || die "cannot fetch from session '$name'"
+    local upload_pack
+    # Single-quoted for the POSIX sh git runs it with (printf %q may emit bash-only $'...').
+    local q="'\\''"
+    upload_pack="'${LIBEXEC_DIR//\'/$q}/nsight-clone-git' '${session_dir//\'/$q}' upload-pack"
+    local ref="refs/heads/$branch" new old worktree lost
+    # The session's tip into FETCH_HEAD, with no ref changed: the branch in `source` is moved
+    # only if that loses nothing. A branch the operator checked out, tried and committed on (the
+    # flow accept suggests) is theirs, never overwritten.
+    git -C "$source" fetch --no-tags --no-recurse-submodules --upload-pack="$upload_pack" \
+        "$session_dir/.git" "$ref"
+    new=$(git -C "$source" rev-parse --verify -q 'FETCH_HEAD^{commit}') \
+        || die "session '$name' has no commit on $branch to fetch"
+    old=$(git -C "$source" rev-parse --verify -q "$ref^{commit}" || true)
+    if [ "$old" != "$new" ]; then
+        if [ -n "$old" ] && ! git -C "$source" merge-base --is-ancestor "$old" "$new"; then
+            lost=$(git -C "$source" rev-list --count "$new..$old")
+            echo "nsight: '$branch' in $source has $lost commits the session's '$branch' does not:" >&2
+            git --no-pager -C "$source" log --format='  %h %s' --max-count=10 "$new..$old" >&2
+            [ "$lost" -le 10 ] || echo "  ... and $((lost - 10)) more" >&2
+            echo "nsight: to keep them, rename the branch:   git -C $source branch -m $branch $branch-mine" >&2
+            echo "nsight: to discard them, delete the branch: git -C $source branch -D $branch" >&2
+            die "refusing to replace '$branch'; once it is renamed or deleted, run 'nsight session accept $name' again"
+        fi
+        worktree=$(git -C "$source" for-each-ref --format='%(worktreepath)' "$ref")
+        [ -z "$worktree" ] \
+            || die "'$branch' is checked out in $worktree; check out another branch there, then run 'nsight session accept $name' again"
+        # Guarded by the value checked above: it fails, changing nothing, if the branch moved since.
+        git -C "$source" update-ref -m "nsight session accept $name" "$ref" "$new" "$old"
+    fi
+
+    echo "nsight: done. Branch '$branch' is now in $source."
+    echo "nsight: review with:  git -C $source diff $base..$branch"
+    echo "nsight: merge with:   git -C $source merge $branch"
+}
+
+cmd_session_review() {
+    [ $# -ge 1 ] || _usage_die "missing <name>" session review
+    local name; name=$(_session_arg "$1")
+    _verify_session "$name"
+    _require_images
+
+    # Always run review in its own dedicated pod, leaving any running session untouched.
+    _transcript_dir "$name" >/dev/null || exit 1  # refused before any pod starts
+    _meters_dir "$name"
+    _record_integrations "$name"
+    _pod_start "${name}-review" "$name"
+    trap "_pod_teardown '${name}-review' '${name}' 2>/dev/null || true" INT TERM EXIT
+
+    # disableAllHooks: nsight-review's frontmatter Stop hook belongs to its close-out dispatch
+    # inside the session; run as the main agent here it would fire every turn. (It also drops
+    # the status line.)
+    if [ "$(_session_backend "$name")" = codex ]; then
+        _run_review_agent "$name" --codex review || true
+    else
+        _run_review_agent "$name" --dangerously-skip-permissions --agent nsight-review \
+            --settings '{"disableAllHooks": true}' || true
+    fi
+
+    _pod_teardown "${name}-review" "$name"
+    trap - INT TERM EXIT
+
+    "$LIBEXEC_DIR/nsight-summary" "$name" || true
+}
+
+cmd_session_summary() {
+    [ $# -ge 1 ] || _usage_die "missing <name>" session summary
+    local name; name=$(_session_arg "$1")
+    _verify_session "$name"
+    # What the session is (including the orchestrator-private goal: operator-only), then what
+    # it did and cost.
+    NSIGHT_HOST_JSON=$(_host_json "$name") \
+        _session_config --root "${SESSIONS_DIR}/${name}" --operator describe || true
+    echo ""
+    "$LIBEXEC_DIR/nsight-summary" "$name"
+}
+
+# Parse a duration like 30d / 2w / 12h into seconds. Empty on bad input.
+_duration_to_secs() {
+    local d="$1" n unit
+    [[ "$d" =~ ^([0-9]+)([hdw])$ ]] || { echo ""; return; }
+    n="${BASH_REMATCH[1]}"; unit="${BASH_REMATCH[2]}"
+    case "$unit" in
+        h) echo $(( n * 3600 )) ;;
+        d) echo $(( n * 86400 )) ;;
+        w) echo $(( n * 604800 )) ;;
+    esac
+}
+
+# Remove each named session, carrying on past a failure; --yes skips the
+# uncommitted-changes prompt, --force removes a running session. Returns 1 if any failed.
+_session_rm_each() {
+    local opts=() name failed=()
+    while [ "${1:-}" = --yes ] || [ "${1:-}" = --force ]; do opts+=("$1"); shift; done
+    for name in "$@"; do
+        "$LIBEXEC_DIR/nsight-session-rm" "$name" ${opts[@]+"${opts[@]}"} || failed+=("$name")
+    done
+    [ "${#failed[@]}" -eq 0 ] && return 0
+    echo "nsight: ${#failed[@]} session(s) not removed: ${failed[*]}" >&2
+    return 1
+}
+
+cmd_session_rm() {
+    local spec="" names=() force=() yes=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --force) force=(--force); shift ;;
+            --yes) yes=(--yes); shift ;;
+            --older-than)
+                [ -n "${2:-}" ] || _usage_die "--older-than requires a duration (e.g. 30d, 2w, 12h)" session rm
+                spec="$2"; shift 2 ;;
+            --older-than=*) spec="${1#*=}"; shift ;;
+            -*) _usage_die "unknown option: $1" session rm ;;
+            *) names+=("$(_session_arg "$1")"); shift ;;
+        esac
+    done
+    if [ -z "$spec" ]; then
+        [ "${#names[@]}" -gt 0 ] || _usage_die "missing <name> or --older-than <dur>" session rm
+        _session_rm_each ${yes[@]+"${yes[@]}"} ${force[@]+"${force[@]}"} "${names[@]}"
+        return
+    fi
+    [ "${#names[@]}" -eq 0 ] || _usage_die "give session names or --older-than, not both" session rm
+    [ "${#force[@]}" -eq 0 ] || _usage_die "--force takes session names: --older-than skips running sessions" session rm
+
+    local secs; secs=$(_duration_to_secs "$spec")
+    [ -n "$secs" ] || die "invalid duration '$spec' (expected e.g. 30d, 2w, 12h)"
+
+    local now cutoff; now=$(date +%s); cutoff=$(( now - secs ))
+    local -a to_remove=() skipped_running=() last_of=()
+    local name last
+    # Last activity as `session ls` reckons it (nsight-hostrec activity), most recent first.
+    while IFS=$'\t' read -r name last; do
+        [ "$last" -lt "$cutoff" ] 2>/dev/null || continue   # not old enough
+        if _agent_running "$name"; then
+            skipped_running+=("$name")
+            continue
+        fi
+        to_remove+=("$name")
+        last_of+=("$last")
+    done < <(_hostrec activity)
+
+    if [ "${#skipped_running[@]}" -gt 0 ]; then
+        echo "nsight: skipping ${#skipped_running[@]} running session(s): ${skipped_running[*]}" >&2
+    fi
+    if [ "${#to_remove[@]}" -eq 0 ]; then
+        echo "nsight: no removable sessions older than $spec."
+        return 0
+    fi
+
+    echo "nsight: the following ${#to_remove[@]} session(s) are older than $spec and will be removed:"
+    local i
+    for i in "${!to_remove[@]}"; do
+        local age_days dirty_tag="" alias
+        name=${to_remove[$i]}
+        age_days=$(( (now - ${last_of[$i]}) / 86400 ))
+        # Not running (skipped above), so its clone holds still while git reads it.
+        case "$(_hostrec changes "$name")" in
+            dirty)     dirty_tag="  [uncommitted changes]" ;;
+            unchecked) dirty_tag="  [uncommitted changes not checked]" ;;
+        esac
+        alias=$(_host_field "$name" alias)
+        printf '  %-28s %-24s last active %sd ago%s\n' "$name" "${alias:+($alias)}" "$age_days" "$dirty_tag"
+    done
+    if [ "${#yes[@]}" -eq 0 ]; then
+        printf "Remove all %d? [y/N] " "${#to_remove[@]}" >&2
+        local ans; read -r ans || ans=""
+        [ "$ans" = "y" ] || { echo "Aborted." >&2; return 1; }
+    fi
+
+    _session_rm_each --yes "${to_remove[@]}"
+}
+
+cmd_session_alias() {
+    [ $# -eq 2 ] || _usage_die "missing <name>, or <alias> / --clear" session alias
+    local name; name=$(_session_arg "$1")
+    _verify_session "$name"
+    if [ "$2" = --clear ]; then
+        _set_session_alias "$name" ""
+        echo "nsight: session '$name' has no alias"
+        return
+    fi
+    _check_alias "$name" "$2"
+    _set_session_alias "$name" "$2"
+    echo "nsight: session '$name' is also '$2'"
+}
+
+cmd_session_share() {
+    [ $# -ge 1 ] || _usage_die "missing <name>" session share
+    local name; name=$(_session_arg "$1")
+    _verify_session "$name"
+    local dest="${2:-$HOME}"
+    [ -d "$dest" ] || die "destination not a directory: $dest"
+    local ts outfile
+    ts=$(date +%Y%m%d-%H%M%S)
+    outfile="$dest/nsight-trace-${name}-${ts}.tar.gz"
+    # Written beside the bundle and moved into place whole: a share that fails leaves nothing.
+    if ! "$LIBEXEC_DIR/nsight-session-share" "$name" > "$outfile.partial"; then
+        rm -f "$outfile.partial"
+        exit 1
+    fi
+    mv -f "$outfile.partial" "$outfile"
+    echo "nsight: trace saved → $outfile"
+}
+
+cmd_session_inject() {
+    [ $# -ge 2 ] || _usage_die "missing <name> or <src>" session inject
+    local name src="$2"
+    name=$(_session_arg "$1")
+    src=$(realpath "$src") || die "cannot resolve path: $2"
+    [ -e "$src" ] || die "source not found: $src"
+    _verify_session "$name"
+    "$LIBEXEC_DIR/nsight-session-inject" "$name" "$src" "${3:-}"
+}
+
+# `nsight session allowurl|rejecturl` ($2) NAME PATTERN...: _allowlist $1 on a running session's.
+_session_allowlist() {
+    local op="$1" verb="$2"; shift 2
+    [[ $# -ge 2 ]] || _usage_die "missing <name> or <host-pattern>" session "$verb"
+    local name; name=$(_session_arg "$1")
+    shift
+    _verify_session "$name"
+    podman ps -q --filter "name=^nsight-${name}-proxy\$" 2>/dev/null | grep -q . \
+        || die "session '$name' is not running"
+    _allowlist "$op" "$name" "$@"
+}
+
+cmd_session() {
+    local verb="${1:-}"; shift || true
+    _maybe_help session "$verb" "$@"
+    case "$verb" in
+        create)    cmd_session_create "$@" ;;
+        ls)        cmd_session_list "$@" ;;
+        resume)    cmd_session_resume "$@" ;;
+        review)    cmd_session_review "$@" ;;
+        accept)    cmd_session_accept "$@" ;;
+        summary)   cmd_session_summary "$@" ;;
+        inject)    cmd_session_inject "$@" ;;
+        allowurl)  _session_allowlist add allowurl "$@" ;;
+        rejecturl) _session_allowlist remove rejecturl "$@" ;;
+        rm)        cmd_session_rm "$@" ;;
+        alias)     cmd_session_alias "$@" ;;
+        share)     cmd_session_share "$@" ;;
+        config)    cmd_session_config "$@" ;;
+        *)         die "unknown session verb '$verb'. Try: nsight help session" ;;
+    esac
+}
+
+# ── configure subcommand ──────────────────────────────────────────────────────
+
+cmd_configure() {
+    # `nsight configure <name> --help` is that integration's own; `nsight configure help` lists the commands.
+    case "${1:-}" in -h|--help) _help_for configure; return ;; esac
+    "$LIBEXEC_DIR/nsight-configure" "$@"
+}
+
+# ── skill subcommands ─────────────────────────────────────────────────────────
+
+cmd_skill() {
+    local verb="${1:-}"; shift || true
+    _maybe_help skill "$verb" "$@"
+    case "$verb" in
+        list)    "$LIBEXEC_DIR/nsight-skill-list" ;;
+        install) [ $# -ge 1 ] || _usage_die "missing <path>" skill install
+                 "$LIBEXEC_DIR/nsight-skill-install" "$@" ;;
+        rm)      [ $# -ge 1 ] || _usage_die "missing <name>" skill rm
+                 "$LIBEXEC_DIR/nsight-skill-remove" "$@" ;;
+        *)       die "unknown skill verb '$verb'. Try: nsight help skill" ;;
+    esac
+}
+
+# ── allowlist subcommands ─────────────────────────────────────────────────────
+
+cmd_allowurl() {
+    [[ $# -ge 1 ]] || _usage_die "missing <host-pattern>" allowurl
+    _allowlist add "" "$@"
+}
+
+cmd_rejecturl() {
+    [[ $# -ge 1 ]] || _usage_die "missing <host-pattern>" rejecturl
+    _allowlist remove "" "$@"
+}
+
+# Add ($1 add) or remove ($1 remove) each host pattern from $3 on: in $NSIGHT_HOME/allowlist when
+# session $2 is empty, which new sessions read, else in session $2's running proxy, which then
+# rereads it. A pattern is a hostname or *.hostname (nsight-provider allowlist-regex); with one that
+# is not, nothing changes. Exit status 1 when a pattern to remove is not there.
+_allowlist() {
+    local op="$1" name="$2" url regex changed=0 rc=0
+    "$LIBEXEC_DIR/nsight-provider" allowlist-regex "${@:3}" >/dev/null || exit 1
+    local file=/etc/tinyproxy/allowlist tmp=/tmp/al.tmp list="allowlist for session '$name'" note=""
+    local run=(podman exec "nsight-${name}-proxy")
+    if [ -z "$name" ]; then
+        file="$NSIGHT_HOME/allowlist" tmp="$NSIGHT_HOME/allowlist.tmp" list="global allowlist"
+        note=" (takes effect for new sessions)" run=(env)
+    fi
+    shift 2
+    for url in "$@"; do
+        regex=$("$LIBEXEC_DIR/nsight-provider" allowlist-regex "$url")
+        if "${run[@]}" grep -qxF -- "$regex" "$file" 2>/dev/null; then
+            if [ "$op" = add ]; then echo "nsight: '$url' already in $list" >&2; continue; fi
+            # grep exits 1 when it prints no line: removing the only entry leaves an empty list.
+            if ! "${run[@]}" sh -c 'grep -vxF -- "$1" "$2" > "$3"; [ $? -le 1 ] && mv "$3" "$2"' \
+                    sh "$regex" "$file" "$tmp"; then
+                echo "nsight: could not remove '$url' from $list; it is still there" >&2; rc=1; continue
+            fi
+            echo "nsight: removed '$url' from $list$note"
+        elif [ "$op" = add ]; then
+            if ! "${run[@]}" sh -c 'printf "%s\n" "$1" >> "$2"' sh "$regex" "$file"; then
+                echo "nsight: could not add '$url' to $list" >&2; rc=1; continue
+            fi
+            echo "nsight: added '$url' to $list$note"
+        else
+            echo "nsight: '$url' not found in $list" >&2; rc=1; continue
+        fi
+        changed=1
+    done
+    if [ -n "$name" ] && [ "$changed" -ne 0 ] \
+            && ! "${run[@]}" sh -c 'kill -HUP "$(cat /run/tinyproxy/tinyproxy.pid)"'; then
+        echo "nsight: the proxy of session '$name' did not reread its allowlist; the change applies when it restarts" >&2
+        rc=1
+    fi
+    return $rc
+}
+
+# ── internal helpers ──────────────────────────────────────────────────────────
+
+# Die unless session $1 has a clone and a host record. Every command on an existing session
+# but ls and rm starts here.
+_verify_session() {
+    local name="$1" sj
+    _hostrec check-name "$name" || exit 1
+    [ -d "$SESSIONS_DIR/$name" ] || die "session '$name' not found"
+    sj=$(_host_json "$name")
+    [ -f "$sj" ] || die "session '$name' has no host record ($sj); its create did not finish: remove it with \`nsight session rm $name\`"
+}
+
+# ── help ──────────────────────────────────────────────────────────────────────
+
+_help_text() {
+    cat <<'EOF'
+Usage:
+  nsight help [<command> [<verb>]]           this help, or one command's; `nsight <command> <verb> --help` too
+
+  nsight configure [--json]                  what is set up and what to run next; `nsight configure help` lists the commands
+  nsight configure claude|codex [--preset <name>] [--credential <kind>] [--secret-stdin]
+                                                choose that agent's model provider and credential
+  nsight configure <integration> [--help]       set up an optional integration (where GPU work runs,
+                                                operator email); `nsight configure help` lists them
+
+  nsight session create <repo-path> --environment <image> [--branch <ref>] [--alias <alias>] [--mount <host>[:<container>]]
+                       [--backend claude|codex] [--no-image-check] [--headless]
+                                                clone repo, generate session name, launch agent
+                                                  --branch:   base the session on a branch/tag; default = source's current HEAD
+                                                  --alias:    a second name for the session (see `session alias`)
+                                                  --backend:  the agent: claude (default) or codex, through the provider
+                                                              chosen by `nsight configure`; kept for resume and review
+                                                  --environment: required. The registry image every build, gate,
+                                                              benchmark and profile runs in, e.g.
+                                                              nvcr.io/nvidia/cuda:13.2.1-devel-ubuntu24.04 (build and
+                                                              push your own image first). A remote substrate may run public images only
+                                                  --no-image-check: skip asking the registry whether the image exists
+                                                              (create refuses a missing tag, and an image the host has no
+                                                              `podman login` for; a registry it cannot reach only warns)
+                                                  --mount:    bind-mount a host path into the agent and its local jobs, always
+                                                              read-only (repeatable). Container path defaults to the host path;
+                                                              give <host>:<container> to place it elsewhere. For large read-only
+                                                              data (model weights, datasets) — never in git. Local jobs
+                                                              bind-mount it; a remote substrate stages it for the job as its
+                                                              integration describes (some limit directories and size).
+                                                  --spec:     a session spec (YAML): goal, commands, constraints, notes,
+                                                              substrate, limits. Each field also has a flag, which wins:
+                                                              --build <cmd> --gate <cmd> --bench <cmd>
+                                                              --constraint <text> (repeatable) --goal <text>
+                                                              --done-when <text> --goal-context <file>
+                                                              --notes <file> (repeatable) --substrate <kind>:<gpu>
+                                                              --environment <image> --max-cycles <n>
+                                                              --cost-budget <meter>=<usd> (repeatable).
+                                                              `nsight session config <name> fields` says what each holds.
+                                                              The orchestrator asks for what is missing.
+                                                  --max-cycles <n>: at <n> cycles started the loop pauses before the next
+                                                              and tells you; a cycle in flight finishes.
+                                                  --cost-budget <meter>=<usd>: a soft spend budget for one meter (repeatable).
+                                                              <meter> is `inference` (the agent's model traffic) or one an
+                                                              integration declares; `nsight session config <name> meters` lists this
+                                                              host's. At the budget Nsight AI Agent stops starting new work (subagent dispatches,
+                                                              jobs). Work under way, the orchestrator's own turns and what you type
+                                                              are not stopped, so spend can pass it. For a hard ceiling, set a spend
+                                                              limit with your provider. Both limits are kept in the host record, out
+                                                              of the agent's reach.
+                                                  --no-intake: refuse to start unless the spec has the build, the gate,
+                                                              the goal (objective + done-when) and the substrate
+                                                  --headless: start the agent in the background with no terminal
+                                                              attached (for scripts); attach with `session resume`
+  nsight session config <name> [show]        show a session's config (.nsight/session.yaml) and its
+                                                limits (the host record)
+  nsight session config <name> get <field>      one field's value (`get substrate` prints <kind>:<gpu>)
+  nsight session config <name> set environment <image> [--no-image-check]
+                                                the same registry check as create, skipped by the flag
+  nsight session config <name> set <field> <value> change a field as the operator, frozen fields and limits
+                                                included (`set substrate <kind>:<gpu>`)
+  nsight session config <name> add constraints <text>
+                                                append one constraint
+  nsight session config <name> unset <field>    clear a field, or remove a limit
+  nsight session config <name> fields           every field, who may write it, and what it holds
+  nsight session config <name> meters           the meters a cost budget can name, one per line
+  nsight session config <name> check            exit 0 when the baseline can start; else name what is missing
+  nsight session ls [--running] [--limit N]     show sessions, most recently active first;
+                                                --running: only those whose agent is running
+  nsight session resume <name> [--headless]     resume a session (reattach if running, else restart with --resume);
+                                                --headless restarts a stopped one in the background
+  nsight session review <name>                  review what the agent produced (diff + analysis)
+  nsight session accept <name>                  fetch session branch into source repo (no merge)
+  nsight session summary <name>                 what the session is (source, environment, goal, config, what is
+                                                frozen and every change since, integrations), then spend,
+                                                measured token usage, tool breakdown, and duration
+  nsight session inject <name> <src> [<dest>]   copy files/dirs into a session (untracked assets)
+  nsight session allowurl <name> <host-pattern>... add hosts to a running session's proxy (ephemeral);
+                                                a host pattern is as for `nsight allowurl`
+  nsight session rejecturl <name> <host-pattern>...
+                                                remove hosts from a running session's proxy (ephemeral)
+  nsight session share <name> [<dest-dir>]   bundle agentic traces (orchestrator + every subagent) + .nsight workflow state as a tar.gz (default: $HOME)
+  nsight session rm [--force] [--yes] <name>...    delete sessions (asks first if one has uncommitted changes, or
+                                                is running and --force is given: a running clone is not checked).
+                                                A running session is refused; --force stops its pod and removes it.
+                                                --yes never asks (for scripts).
+                                                Names any work an integration reports as still going, which removal does not stop
+  nsight session rm --older-than <Nd|Nw|Nh>     delete sessions inactive longer than the given duration, e.g. 4w
+                                                (previews + one confirm, none with --yes; skips running sessions)
+  nsight session alias <name> <alias>           give a session a second name, which every <name> argument takes;
+                                                setting it again replaces it. The session's own name, branch and
+                                                paths stay the generated ones. Same rules as a name: 3-64 lowercase
+                                                letters, digits and hyphens, unique among names and aliases
+  nsight session alias <name> --clear           remove a session's alias
+
+  nsight allowurl <host-pattern>...             add hosts to global allowlist (new sessions); a
+                                                host pattern is a hostname (api.example.com) or
+                                                *.hostname (*.example.com: any host under it)
+  nsight rejecturl <host-pattern>...            remove hosts from global allowlist (new sessions)
+
+  nsight skill list
+  nsight skill install <path> [<name>]          a session created afterwards gets it; one that exists does not
+  nsight skill rm <name>
+
+Environment overrides:
+  NSIGHT_HOME       operator config dir (default: $HOME/.nsight)
+  NSIGHT_SESSIONS   sessions dir       (default: $HOME/.nsight-sessions)
+  NSIGHT_LIBEXEC    libexec dir  (default: $HOME/.local/libexec/nsight)
+
+Examples:
+  nsight session create ~/src/my-cuda-app --environment nvcr.io/nvidia/cuda:13.2.1-devel-ubuntu24.04
+  nsight session ls
+  nsight session accept bright-copper-falcon
+  nsight skill install ~/src/my-skill
+EOF
+}
+
+# Print the entries of `nsight help` whose command starts with the given words, with their
+# continuation lines: `_help_for session rm` prints both `nsight session rm` forms. Returns 1
+# when no entry matches.
+_help_for() {
+    local entries
+    entries=$(_help_text | awk -v p="  nsight $*" '
+        /^Environment overrides:/ { exit }
+        /^  nsight / { on = (index($0 " ", p " ") == 1) }
+        /^$/      { on = 0 }
+        on && !/^  nsight / && !/^    / { on = 0 }
+        on { print }')
+    [ -n "$entries" ] || return 1
+    printf 'Usage:\n%s\n' "$entries"
+}
+
+# A usage error: say what is wrong, show the verb's usage, exit 2.
+_usage_die() {
+    local msg="$1"; shift
+    echo "nsight: $msg" >&2
+    _help_for "$@" >&2 || true
+    exit 2
+}
+
+# True when the verb's arguments ask for help: `help` as the first argument, or -h/--help
+# anywhere before a `--`.
+_wants_help() {
+    [ "${1:-}" = help ] && return 0
+    local a
+    for a in "$@"; do
+        case "$a" in --) return 1 ;; -h|--help) return 0 ;; esac
+    done
+    return 1
+}
+
+# `nsight <command>` alone or with help/-h/--help prints the command's usage (`nsight session
+# help rm` the verb's); a verb whose arguments ask for help prints the verb's. Exits when
+# it printed; returns otherwise.
+_maybe_help() {
+    local command="$1" verb="$2"; shift 2
+    case "$verb" in
+        "") _usage_die "$command requires a verb" "$command" ;;
+        help|-h|--help) cmd_help "$command" "$@"; exit 0 ;;
+    esac
+    _wants_help "$@" || return 0
+    _help_for "$command" "$verb" || die "unknown $command verb '$verb'. Try: nsight help $command"
+    exit 0
+}
+
+cmd_help() {
+    if [ $# -eq 0 ]; then _help_text; return; fi
+    # Configure's commands carry their own help.
+    if [ "$1" = configure ] && [ $# -ge 2 ]; then "$LIBEXEC_DIR/nsight-configure" "$2" --help; return; fi
+    _help_for "$@" || die "no help for '$*'. Try: nsight help"
+}
+
+# ── main ──────────────────────────────────────────────────────────────────────
+
+case "${1:-}" in
+    session)     shift; cmd_session "$@" ;;
+    skill)       shift; cmd_skill "$@" ;;
+    allowurl|rejecturl)
+        if _wants_help "${@:2}"; then _help_for "$1"; exit 0; fi
+        verb="$1"; shift; "cmd_$verb" "$@" ;;
+    configure)   shift; cmd_configure "$@" ;;
+    help|-h|--help) shift; cmd_help "$@" ;;
+    "")
+        _help_text >&2
+        exit 2
+        ;;
+    *)
+        die "unknown subcommand '${1}'. Try: nsight help"
+        ;;
+esac

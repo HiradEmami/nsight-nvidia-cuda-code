@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""nsight configure local [--image REF]
+
+Check this machine for local GPU jobs, in order: Linux with an NVIDIA GPU and driver, rootless
+podman, the NVIDIA Container Toolkit, a CDI spec for the running driver, the driver's GPU
+counter setting, then one job started as the broker starts one (a kernel built, run, captured
+by nsys, and a counter read by ncu) in REF (default nvcr.io/nvidia/cuda:13.2.1-devel-ubuntu24.04).
+It changes nothing: a step that is not ready is followed by the numbered commands that fix it,
+which need root. Run them in order, then `nsight configure local` again.
+
+Without GPU counters, local jobs build, run, benchmark and capture with nsys, and ncu collects
+nothing; a session's agent is told so at its pin.
+
+Exit status: 0 ready (GPU counters may be missing); 1 not ready; 2 usage.
+"""
+import os
+import sys
+import textwrap
+from pathlib import Path
+
+import nsight_environment
+import nsight_hostrec
+from nsight_local import hostcheck
+from nsight_local.podman import host_platform
+
+NSIGHT_HOME = nsight_hostrec.nsight_home()
+STEPS = ("GPU", "podman", "container toolkit", "GPU spec", "GPU counters", "end-to-end job")
+WORDS = {"ok": "ok", "warn": "limited", "unset": "not set", "fail": "broken",
+         "unavailable": "unavailable"}
+WRAP = 100
+
+
+def tools_dir(nsight_home):
+    """This machine's tools bundle, or None when none is built."""
+    key = nsight_environment.current_tools(nsight_home)
+    return nsight_home / "tools" / key / host_platform().split("/")[-1] if key else None
+
+
+def walk(image, nsight_home, say=print):
+    """The checks, the job's last; a later counters answer (the job's) replaces the host's."""
+    checks = hostcheck.host_checks()
+    if checks[-1].state in ("ok", "warn"):
+        done = hostcheck.check_job(tools_dir(nsight_home), image, say=say)
+        checks = [c for c in checks if c.name not in {d.name for d in done}] + done
+    return sorted(checks, key=lambda c: STEPS.index(c.name))
+
+
+def render(checks):
+    """The table, one line per step, then for each step with a fix what to run to fix it."""
+    names = {c.name for c in checks}
+    width = max(len(s) for s in STEPS)
+    indent = " " * (width + 17)
+    lines = []
+    for c in checks:
+        lines.append(textwrap.fill(c.summary, WRAP, initial_indent="  %-*s  %-11s  " % (
+            width, c.name, WORDS[c.state]), subsequent_indent=indent, break_on_hyphens=False,
+            break_long_words=False))
+    if checks[-1].state in ("unset", "fail"):
+        lines += ["  %-*s  %-11s  not checked until %s is fixed" % (width, s, "-", checks[-1].name)
+                  for s in STEPS if s not in names]
+    for c in checks:
+        if c.state != "ok" and c.fix:
+            lines += [""] + remedy(c)
+    return "\n".join(lines)
+
+
+def remedy(check):
+    """How to fix check: its commands numbered, in order, and what they do between them."""
+    commands = [f for f in check.fix if f.startswith(hostcheck.CMD)]
+    head = ("To fix %s, run these in order:" if len(commands) > 1 else
+            "To fix %s, run:" if commands else "To fix %s:") % check.name
+    lines, n = ["  " + head], 0
+    for f in check.fix:
+        if f.startswith(hostcheck.CMD):
+            n += 1
+            lines.append("    %d. %s" % (n, f[len(hostcheck.CMD):]))
+        else:
+            lines.append(textwrap.fill(f, WRAP, initial_indent=" " * 4,
+                                       subsequent_indent=" " * 4, break_on_hyphens=False,
+                                       break_long_words=False))
+    return lines
+
+
+def main(args):
+    image = hostcheck.JOB_IMAGE
+    it = iter(args)
+    for a in it:
+        if a == "--image":
+            image = next(it, None)
+            if not image:
+                print("nsight configure local: --image needs a reference", file=sys.stderr)
+                return 2
+        elif a in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        else:
+            print(__doc__.strip(), file=sys.stderr)
+            return 2
+    print("  nsight configure local: this machine's GPU for local jobs\n")
+    checks = walk(image, NSIGHT_HOME)
+    print("\n" + render(checks) if any(c.name == "end-to-end job" for c in checks)
+          else render(checks))
+    ready = all(c.state in ("ok", "warn") for c in checks)
+    print()
+    if checks[-1].state == "unavailable":
+        print("  Local jobs cannot run on this machine; sessions run on another substrate.")
+    elif not ready:
+        failed = next(c for c in checks if c.state not in ("ok", "warn"))
+        print("  Then run: nsight configure local" if failed.fix else
+              "  Once %s is fixed, run: nsight configure local" % failed.name)
+    elif any(c.state == "warn" for c in checks):
+        print("  Ready for local jobs, without GPU counters: ncu collects nothing until the "
+              "fix above takes effect.")
+    else:
+        print("  Ready for local jobs, with GPU counters.")
+    return 0 if ready else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

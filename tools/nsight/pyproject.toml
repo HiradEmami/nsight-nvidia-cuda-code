@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# The Python environment for working on Nsight AI Agent: what the tests import beyond the standard library.
+# It is not a package. Create it with `uv sync`; run the tests with `uv run tests/run`.
+# The agent image installs the same pins for the hooks (harness/images/agent/Dockerfile).
+[project]
+name = "nsight-dev"
+version = "0"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pydantic>=2.10,<3",
+]
+
+[tool.uv]
+package = false
+default-groups = ["dev"]
+# The system interpreter: one .venv in a shared checkout works for every user of the host.
+python-preference = "only-system"

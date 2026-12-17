@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""stop-nsight-review — frontmatter Stop hook for nsight-review dispatched as the close-out review.
+
+Owns the review's outcome resolution; shared plumbing is run_hook. A known verdict
+(accept/caution/reject) discharges review_required and opens nothing — the orchestrator
+reads the report and decides between the final notify and a reseed. Anything else is UNKNOWN
+and leaves review_required open.
+
+Fires only when nsight-review runs as a subagent. `nsight session review` runs it as the main
+agent with hooks disabled and the session mounted read-only, so the operator's interactive
+review never reaches the event log.
+"""
+from _nsight_fold import REVIEW_VERDICTS
+from _nsight_hooklib import run_hook
+
+
+def resolve(rec):
+    verdict = rec.get('verdict') if rec else None
+    if verdict not in REVIEW_VERDICTS:
+        return {'verdict': 'UNKNOWN'}, ['    (no parseable review verdict — review_required stays open)']
+    return {'verdict': verdict}, [f'    verdict: {verdict}']
+
+
+if __name__ == '__main__':
+    run_hook('nsight-review', resolve)

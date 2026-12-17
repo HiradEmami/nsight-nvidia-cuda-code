@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""UserPromptSubmit hook — record how a dispatched worker ended without finishing.
+
+When a background subagent ends, Claude Code delivers a <task-notification> to the session
+as its next turn, and that turn fires UserPromptSubmit with the notification as `prompt`:
+
+    <task-notification>
+    <task-id>{agent_id}</task-id>
+    <status>completed | killed | failed | stopped</status>
+    ...
+
+Three endings fire no Stop hook, so this is where the event log learns of them:
+
+  killed   the operator stopped the worker (Esc / Ctrl-C). Appends `killed`: the fold closes
+           the worker's obligation and opens confirm_required, and the orchestrator asks the
+           operator what to do next.
+  failed   the worker died on an API error. Appends `requeue`: its obligation returns to
+           pending.
+  stopped  the session process exited while the worker ran. Appends `requeue`.
+
+`completed` is the Stop hook's to record. A notification for an agent that owns no RUNNING
+obligation (a finished worker, a helper agent, a non-Nsight task) appends nothing, and so does
+any prompt that is not a task-notification — the operator's own turns pass through.
+
+Registered in settings.json. Silent: UserPromptSubmit stdout is added to the orchestrator's
+context, so this prints nothing. Fail-open: never blocks the prompt.
+"""
+import re
+
+from _nsight_hookio import hook_payload
+from _nsight_fold import fold_frontier, git_root, read_events
+from _nsight_hooklib import append_event, new_event
+
+_TASK_ID = re.compile(r'<task-id>\s*([^<\s]+)\s*</task-id>')
+_STATUS = re.compile(r'<status>\s*([a-z_]+)\s*</status>')
+
+# notification status → (event role, summary for the trace)
+_ACTIONS = {
+    'killed':  ('killed',  'the operator stopped it — the operator decides what follows'),
+    'failed':  ('requeue', 'it ended on an API error'),
+    'stopped': ('requeue', 'the session process exited while it ran'),
+}
+
+
+def main():
+    prompt = hook_payload().get('prompt')
+    if not isinstance(prompt, str) or '<task-notification>' not in prompt:
+        return
+    agent_m, status_m = _TASK_ID.search(prompt), _STATUS.search(prompt)
+    if not agent_m or not status_m or status_m.group(1) not in _ACTIONS:
+        return
+    agent, status = agent_m.group(1), status_m.group(1)
+    role, why = _ACTIONS[status]
+    try:
+        root = git_root()
+        owned = [ob for ob in fold_frontier(read_events(root))['open']
+                 if ob.get('state') == 'running' and ob.get('agent_id') == agent]
+        if not owned:
+            return
+        verb = 'released' if role == 'killed' else 'requeued'
+        append_event(root, new_event(
+            {}, [f'    {verb} {owned[0]["type"]} (agent {agent}): {why}'], role=role,
+            agent_id=agent))
+    except Exception:
+        pass  # fail-open: never block the prompt on a logging hiccup
+
+
+if __name__ == '__main__':
+    main()

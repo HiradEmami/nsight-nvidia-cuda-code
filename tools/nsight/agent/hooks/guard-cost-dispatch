@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""PreToolUse hook (Claude: Agent, SendMessage; Codex: spawn_agent, followup_task,
+send_message) — the orchestrator dispatches no worker while an operator limit holds the loop: an
+essential meter's spend at or over the operator's budget for it, or the next proposal owed with the
+cycle limit's cycles started.
+
+The enforcement of the nsight-frontier banners' instruction (COST BUDGET REACHED:, CYCLE LIMIT
+REACHED: do not dispatch subagents). It complements the banners, which inform the orchestrator.
+The refusal carries the banners' own words (limit_banners, one helper for both). It is
+advisory-grade: a hook in the agent's own container, not a security boundary. The broker's
+refusal (`over_budget`, nsight-run exit status 80) remains the hard backstop for broker spend.
+
+Under Claude Code it matches Agent, which dispatches a subagent, and SendMessage, which resumes a
+finished worker with its context intact: a dispatch by another name. Under Codex it matches the
+tool whose name ends in spawn_agent, which dispatches a role, and those ending in followup_task
+and send_message, which message a running or finished role (the model uses either). Codex
+names them in the payload with a namespace (collaborationspawn_agent,
+collaborationfollowup_task, collaborationsend_message); its other collaboration tools, such as
+wait_agent, pass. A tool by another name passes this hook, and the broker's refusal still stops
+broker spend.
+
+nsight-notify is exempt (Claude's tool_input.subagent_type, Codex's tool_input.agent_type), so the
+operator can still be told; every resume or message is refused. Only the main thread's calls are
+judged (a payload with no agent_id): a Claude subagent's own calls pass. Codex's payload never
+carries agent_id, so every Codex call is judged as the main thread's: a Codex role's own
+dispatch is refused as well while a limit holds. The decision is limit_banners for the session
+clone named by the payload's cwd: an optional meter never refuses.
+
+Registered in settings.json and agent/codex/config.toml. Fail-open: any error (a bad payload, an
+unreadable host record, no meters directory) lets the call through, and a ledger that cannot be
+folded leaves only the cost budgets to judge; it never raises and prints
+nothing but the decision.
+"""
+from _nsight_hookio import deny, hook_payload
+from _nsight_fold import fold_frontier, git_root, read_events
+from _nsight_limits import limit_banners
+
+EXEMPT = 'nsight-notify'
+# Tool name -> the tool_input key naming the role dispatched, or None: refused whatever it names.
+CLAUDE_TOOLS = {'Agent': 'subagent_type', 'SendMessage': None}
+# Codex's tools by name suffix (the payload namespaces them: collaborationspawn_agent).
+CODEX_TOOLS = (('spawn_agent', 'agent_type'), ('followup_task', None), ('send_message', None))
+
+
+def dispatch_tool(tool):
+    """(True, the tool_input key naming its role or None) for a tool that dispatches or resumes
+    a worker under either backend; (False, None) for any other."""
+    if not isinstance(tool, str):
+        return False, None
+    if tool in CLAUDE_TOOLS:
+        return True, CLAUDE_TOOLS[tool]
+    for suffix, key in CODEX_TOOLS:
+        if tool.endswith(suffix):
+            return True, key
+    return False, None
+
+
+def refusal(payload):
+    if payload.get('agent_id'):
+        return None
+    matched, role_key = dispatch_tool(payload.get('tool_name'))
+    if not matched:
+        return None
+    tool_input = payload.get('tool_input')
+    if role_key and isinstance(tool_input, dict) and tool_input.get(role_key) == EXEMPT:
+        return None
+    cwd = payload.get('cwd')
+    root = git_root(cwd if isinstance(cwd, str) and cwd else None)
+    try:
+        folded = fold_frontier(read_events(root))
+    except Exception:
+        folded = {}
+    banners = limit_banners(folded, root)
+    if not banners:
+        return None
+    return f'Refused. {" ".join(banners)} Run nsight-frontier and tell the operator.'
+
+
+def main():
+    reason = refusal(hook_payload())
+    if reason:
+        deny(reason)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        pass  # fail-open

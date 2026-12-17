@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""nsight-witness: build a harden cycle's witness as a commit, for `nsight-run gate --commit`.
+
+Usage:
+  nsight-witness rejected HARDEN REJECTED
+      the rejected commit's tree with every file HARDEN added or changed laid over it
+  nsight-witness perturb HARDEN PATH=EDITED... [--patch FILE]
+      HARDEN's tree with each PATH replaced by the file EDITED (written beforehand, e.g. in your
+      artifact directory); --patch writes the edit as a diff against HARDEN
+
+Prints the witness commit's sha. The commit is made with a scratch index: the session's branch,
+index and working tree are not touched, nothing is checked out, and the commit is on no branch.
+Exit status: 0 made, 1 refused (a ref that names no commit, a missing file), 2 usage.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+IDENT = {"GIT_AUTHOR_NAME": "nsight-witness", "GIT_AUTHOR_EMAIL": "nsight-witness@localhost",
+         "GIT_COMMITTER_NAME": "nsight-witness", "GIT_COMMITTER_EMAIL": "nsight-witness@localhost"}
+
+
+class Refused(Exception):
+    pass
+
+
+def git(*args, env=None, stdin=None):
+    done = subprocess.run(["git", *args], input=stdin, capture_output=True, env=env)
+    if done.returncode != 0:
+        raise Refused("git %s: %s" % (args[0], done.stderr.decode(errors="replace").strip()))
+    return done.stdout
+
+
+def commit_of(ref):
+    try:
+        return git("rev-parse", "--verify", "--quiet", ref + "^{commit}").decode().strip()
+    except Refused:
+        raise Refused("%s names no commit" % ref)
+
+
+def make(base, message, change):
+    """A commit whose tree is `base`'s with `change(env)` applied to a scratch index."""
+    with tempfile.TemporaryDirectory() as d:
+        env = {**os.environ, **IDENT, "GIT_INDEX_FILE": os.path.join(d, "index")}
+        git("read-tree", base, env=env)
+        change(env)
+        tree = git("write-tree", env=env).decode().strip()
+        return git("commit-tree", tree, "-p", base, "-m", message, env=env).decode().strip()
+
+
+def rejected(harden, reject):
+    harden, reject = commit_of(harden), commit_of(reject)
+    changed = git("diff", "-z", "--name-only", "--diff-filter=AM", harden + "~1", harden)
+    if not changed.strip(b"\0"):
+        raise Refused("%s adds or changes no file" % harden[:12])
+    paths = [p for p in changed.split(b"\0") if p]
+    entries = git("ls-tree", "-z", harden, "--", *[p.decode() for p in paths])
+    return make(reject, "witness: %s with the gate of %s" % (reject[:12], harden[:12]),
+                lambda env: git("update-index", "-z", "--index-info", env=env, stdin=entries))
+
+
+def perturb(harden, edits, patch=None):
+    harden = commit_of(harden)
+    pairs = []
+    for spec in edits:
+        path, sep, edited = spec.partition("=")
+        if not sep or not path or not edited:
+            raise Refused("not PATH=EDITED: %s" % spec)
+        if not os.path.isfile(edited):
+            raise Refused("no edited file %s" % edited)
+        pairs.append((path, edited))
+
+    def change(env):
+        for path, edited in pairs:
+            entry = git("ls-tree", harden, "--", path).decode().split()
+            mode = entry[0] if entry else "100644"
+            blob = git("hash-object", "-w", "--", edited).decode().strip()
+            git("update-index", "--add", "--cacheinfo", "%s,%s,%s" % (mode, blob, path), env=env)
+
+    sha = make(harden, "perturbation of %s" % harden[:12], change)
+    if patch:
+        with open(patch, "wb") as f:
+            f.write(git("diff", harden, sha))
+    return sha
+
+
+def main(argv):
+    try:
+        if len(argv) == 3 and argv[0] == "rejected":
+            print(rejected(argv[1], argv[2]))
+            return 0
+        if len(argv) >= 3 and argv[0] == "perturb":
+            rest, patch = argv[2:], None
+            if "--patch" in rest:
+                i = rest.index("--patch")
+                if i + 1 >= len(rest):
+                    raise IndexError
+                patch = rest[i + 1]
+                rest = rest[:i] + rest[i + 2:]
+            if rest:
+                print(perturb(argv[1], rest, patch))
+                return 0
+    except Refused as e:
+        print("nsight-witness: %s" % e, file=sys.stderr)
+        return 1
+    except IndexError:
+        pass
+    sys.stderr.write(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

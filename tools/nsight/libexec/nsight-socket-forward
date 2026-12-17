@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Make a session's broker sockets reachable from the agent's container where podman runs in a VM.
+
+Usage:
+  nsight-socket-forward hostdir NAME        the host-only directory the session's brokers bind their sockets
+                                         in (nothing where podman is not in a VM); NSIGHT_BROKER_BIND_DIR
+                                         names it for the helpers that start the brokers
+  nsight-socket-forward start  NAME         forward the session's live broker sockets into the VM
+  nsight-socket-forward stop   NAME         end the forwarding and clear its state, the directory too
+  nsight-socket-forward mounts NAME         the directory in the VM that holds the forwarded sockets (nothing
+                                         when none is): the agent's container is given it mounted, and
+                                         NSIGHT_BROKER_SOCKET_DIR names where, for its broker clients
+
+Every broker the session's helpers started listens on a unix socket, and the agent reaches it through
+the clone's mount. A podman VM (macOS) cannot connect to a socket a host process listens on, so each
+is forwarded over ssh (a stream-local forward, `ssh -R`) to a socket of the same
+name in a directory of the VM, and that directory is mounted into the container. One supervised ssh
+serves a session: it is started again when it drops, and `start` replaces it when the set of sockets
+changed. A broker that restarts is reached again by name, and a forward that is made again puts
+its sockets in the same directory, which the container's mount shows.
+
+The brokers bind in a host-only directory (mode 0700, mounted into nothing), not in the clone: the
+agent can alter the clone, and a socket it swapped for a link to another of the operator's sockets
+(an ssh agent's) would be forwarded to it. Nothing in the clone is consulted.
+
+It acts only where podman runs in a VM (macOS), or with NSIGHT_FORWARD_SOCKETS=1 (0 turns it off);
+elsewhere every command does nothing. A VM that cannot be reached is a warning, never a refusal.
+State: $NSIGHT_HOME/forward/NAME/ (sockets/ the brokers' sockets, pid, forwarded, ready, vmdir, log).
+"""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import nsight_hostrec
+
+HERE = Path(__file__).resolve().parent
+
+NSIGHT_HOME = nsight_hostrec.nsight_home()
+STATE = NSIGHT_HOME / "forward"
+READY_WAIT_S = 20
+RETRY_S = (2, 5, 10, 30)
+SSH_OPTIONS = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+               "-o", "LogLevel=ERROR", "-o", "ExitOnForwardFailure=yes",
+               "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
+
+
+def wanted():
+    forced = os.environ.get("NSIGHT_FORWARD_SOCKETS")
+    if forced in ("0", "1"):
+        return forced == "1"
+    return os.uname().sysname == "Darwin"
+
+
+class VmError(Exception):
+    """The podman VM cannot be reached over ssh."""
+
+
+def machine():
+    """(identity file, port, user) of the podman machine's ssh."""
+    try:
+        done = subprocess.run(["podman", "machine", "inspect"], capture_output=True, text=True,
+                              timeout=60)
+        config = json.loads(done.stdout)[0]["SSHConfig"]
+        if done.returncode != 0:
+            raise ValueError(done.stderr.strip())
+        return config["IdentityPath"], int(config["Port"]), config["RemoteUsername"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError) as e:
+        raise VmError("`podman machine inspect` gave no ssh settings (%s)" % (str(e) or "no machine")) from None
+
+
+def ssh_base(vm):
+    key, port, user = vm
+    return ["ssh", "-i", key, "-p", str(port)] + SSH_OPTIONS + ["%s@localhost" % user]
+
+
+def vm_run(vm, command):
+    """Run COMMAND in the VM; its stdout, or VmError."""
+    try:
+        done = subprocess.run(ssh_base(vm) + [command], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise VmError("ssh to the podman machine failed (%s)" % e) from None
+    if done.returncode != 0:
+        raise VmError("ssh to the podman machine failed (%s)" % (done.stderr.strip() or done.returncode))
+    return done.stdout
+
+
+def vm_dir(vm, name):
+    return "/run/user/%d/nsight/%s" % (int(vm_run(vm, "id -u").strip()), name)
+
+
+def host_dir(name):
+    return STATE / name / "sockets"
+
+
+def sockets_of(name):
+    """The relative socket paths of the brokers that have a socket in the session's host-only directory."""
+    import nsight_integrations  # only `start` needs the registry, which needs Python 3.11
+    found = nsight_integrations.discover(nsight_integrations.default_roots(HERE), side="names")
+    return nsight_integrations.live_sockets(found, host_dir(name))
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def read_state(name):
+    d = STATE / name
+    try:
+        return int((d / "pid").read_text()), json.loads((d / "forwarded").read_text())
+    except (OSError, ValueError):
+        return None, None
+
+
+def stop_daemon(name, everything=True):
+    """End the session's supervisor (it clears the VM's sockets) and its state. The brokers'
+    sockets directory stays unless EVERYTHING."""
+    pid, _ = read_state(name)
+    if pid and pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.time() + 15
+        while time.time() < deadline and pid_alive(pid):
+            time.sleep(0.1)
+    if everything:
+        shutil.rmtree(STATE / name, ignore_errors=True)
+    else:
+        for f in ("pid", "forwarded", "ready", "vmdir", "log"):
+            (STATE / name / f).unlink(missing_ok=True)
+
+
+def cmd_start(name):
+    rels = sockets_of(name)
+    pid, current = read_state(name)
+    if not rels:
+        stop_daemon(name, everything=False)
+        return 0
+    if pid and pid_alive(pid) and current == rels and (STATE / name / "ready").exists():
+        return 0
+    stop_daemon(name, everything=False)
+    d = STATE / name
+    d.mkdir(parents=True, mode=0o700, exist_ok=True)
+    (d / "forwarded").write_text(json.dumps(rels))
+    log = open(d / "log", "ab")
+    proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve", name],
+                            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    (d / "pid").write_text("%d\n" % proc.pid)
+    deadline = time.time() + READY_WAIT_S
+    while time.time() < deadline:
+        if (d / "ready").exists():
+            return 0
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    tail = ""
+    try:
+        tail = (d / "log").read_text().strip().splitlines()[-1]
+    except (OSError, IndexError):
+        pass
+    print("nsight: could not forward the session's broker sockets into the podman VM%s; jobs and email "
+          "will not work in this session" % (": %s" % tail if tail else ""), file=sys.stderr)
+    stop_daemon(name, everything=False)
+    return 0
+
+
+def cmd_mounts(name):
+    pid, _ = read_state(name)
+    if not (pid and pid_alive(pid) and (STATE / name / "ready").exists()):
+        return 0
+    try:
+        base = (STATE / name / "vmdir").read_text().strip()
+    except OSError:
+        return 0
+    print(base)
+    return 0
+
+
+def serve(name):
+    """The supervisor: one ssh forwarding every socket, made again whenever it ends."""
+    d = STATE / name
+    rels = json.loads((d / "forwarded").read_text())
+    stopping = []
+    child = []
+
+    def term(*_):
+        stopping.append(1)
+        for c in child:
+            try:
+                c.terminate()
+            except OSError:
+                pass
+    signal.signal(signal.SIGTERM, term)
+    signal.signal(signal.SIGINT, term)
+
+    vm = None
+    base = None
+    attempt = 0
+    try:
+        while not stopping:
+            try:
+                vm = vm or machine()
+                base = base or vm_dir(vm, name)
+                vm_run(vm, "mkdir -p %s && rm -f %s/*.sock" % (base, base))
+                cmd = ssh_base(vm)
+                forwards = []
+                for rel in rels:
+                    forwards += ["-R", "%s/%s:%s" % (base, Path(rel).name, host_dir(name) / Path(rel).name)]
+                proc = subprocess.Popen(cmd[:-1] + ["-N"] + forwards + cmd[-1:], stdin=subprocess.DEVNULL)
+                child[:] = [proc]
+                wait_for = ["test -S %s/%s" % (base, Path(rel).name) for rel in rels]
+                deadline = time.time() + 15
+                while time.time() < deadline and proc.poll() is None and not stopping:
+                    try:
+                        vm_run(vm, " && ".join(wait_for))
+                        (d / "vmdir").write_text(base + "\n")
+                        (d / "ready").write_text("1\n")
+                        attempt = 0
+                        break
+                    except VmError:
+                        time.sleep(0.3)
+                while proc.poll() is None and not stopping:
+                    time.sleep(0.5)
+                if not stopping:
+                    print("ssh ended (%s); forwarding again" % proc.returncode, flush=True)
+                    (d / "ready").unlink(missing_ok=True)
+            except VmError as e:
+                print(str(e), flush=True)
+                vm = base = None
+            if stopping:
+                break
+            time.sleep(RETRY_S[min(attempt, len(RETRY_S) - 1)])
+            attempt += 1
+    finally:
+        for c in child:
+            try:
+                c.terminate()
+                c.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if vm and base:
+            try:
+                vm_run(vm, "rm -rf %s" % base)
+            except VmError:
+                pass
+    return 0
+
+
+def main(argv):
+    usage = "usage: nsight-socket-forward hostdir NAME | start NAME | stop NAME | mounts NAME"
+    command, rest = (argv[0], argv[1:]) if argv else (None, [])
+    if command not in ("hostdir", "start", "stop", "mounts", "serve") or len(rest) != 1 \
+            or not nsight_hostrec.NAME_RE.fullmatch(rest[0].removesuffix("-review")):
+        print(usage, file=sys.stderr)
+        return 2
+    name = rest[0]
+    if command == "serve":
+        return serve(name)
+    if not wanted():
+        return 0
+    if command == "hostdir":
+        host_dir(name).mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(STATE, 0o700)
+        os.chmod(STATE / name, 0o700)
+        os.chmod(host_dir(name), 0o700)
+        print(host_dir(name))
+        return 0
+    if command == "start":
+        try:
+            machine()
+        except VmError as e:
+            print("nsight: could not forward the session's broker sockets into the podman VM: %s; "
+                  "jobs and email will not work in this session" % e, file=sys.stderr)
+            return 0
+        return cmd_start(name)
+    if command == "stop":
+        stop_daemon(name)
+        return 0
+    return cmd_mounts(name)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

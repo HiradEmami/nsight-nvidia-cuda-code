@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The registry of integrations (nsight_integrations), for shell callers.
+
+Usage: nsight-integrations [--root DIR]... COMMAND
+       nsight-integrations install --side host|agent --from DIR --to DIR [--knowledge DIR] [--bin DIR]
+  sessions            one line per session helper: NAME<TAB>PATH
+  set-up              one line per integration that can say: NAME<TAB>true|false (set up on this host)
+  commands            the `nsight configure` commands integrations add, one per line
+  flags COMMAND       the options one takes, on one line (exit 1 when there is no such command)
+  kinds               the substrate kinds integrations add, one per line
+  state               one line per broker: NAME<TAB>per-session state directory under $NSIGHT_HOME
+                      <TAB>what share takes of it (records or whole)<TAB>the files it also takes,
+                      comma-separated
+  share-dirs          the directories of a clone's .nsight/ that `nsight session share` takes, one per line
+  check-gpu KIND      the handler that checks a GPU for a session on that substrate kind (exit 1,
+                      nothing printed, when there is none)
+
+The roots default to the installed integrations (or the source tree's) and $NSIGHT_INTEGRATIONS.
+What is wrong with an integration is on stderr; the rest are used.
+"""
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+try:
+    import nsight_integrations
+except ImportError as e:  # an interpreter older than 3.11 has no tomllib
+    sys.exit("nsight-integrations: %s; Python 3.11 or newer is needed" % e)
+
+
+def cmd_install(args):
+    """install: copy a source tree's integrations for one side (see nsight_integrations.install)."""
+    options = {"--side": "side", "--from": "src", "--to": "dest", "--knowledge": "knowledge",
+               "--bin": "bin_dir"}
+    given = {}
+    while args:
+        if args[0] not in options or len(args) < 2:
+            break
+        given[options[args[0]]] = args[1]
+        args = args[2:]
+    if args or not {"side", "src", "dest"} <= set(given):
+        print("usage: nsight-integrations install --side host|agent --from DIR --to DIR "
+              "[--knowledge DIR] [--bin DIR]", file=sys.stderr)
+        return 2
+    try:
+        names = nsight_integrations.install(**given)
+    except (nsight_integrations.InstallError, OSError) as e:
+        print("nsight-integrations: %s" % e, file=sys.stderr)
+        return 2 if isinstance(e, nsight_integrations.InstallError) else 1
+    print("installed: %s" % (", ".join(names) or "none"))
+    return 0
+
+
+def main(argv):
+    roots = []
+    args = list(argv)
+    while args[:1] == ["--root"] and len(args) >= 2:
+        roots.append(Path(args[1]))
+        args = args[2:]
+    command, rest = (args[0], args[1:]) if args else (None, [])
+    if command == "install":
+        return cmd_install(rest)
+    wanted = {"sessions": 0, "commands": 0, "kinds": 0, "state": 0, "set-up": 0, "share-dirs": 0, "flags": 1, "check-gpu": 1}
+    if command not in wanted or len(rest) != wanted[command]:
+        sys.stderr.write(__doc__)
+        return 2
+    found = nsight_integrations.discover(roots or nsight_integrations.default_roots(HERE))
+    for problem in found.problems:
+        print("nsight-integrations: %s" % problem, file=sys.stderr)
+    if command == "sessions":
+        for i in found.integrations:
+            if i.session:
+                print("%s\t%s" % (i.name, i.session))
+    elif command == "commands":
+        for c in found.configure_commands():
+            print(c)
+    elif command == "kinds":
+        for s in found.substrates():
+            print(s.kind)
+    elif command == "state":
+        for name, broker in found.brokers():
+            print("%s\t%s\t%s\t%s" % (name, broker.state, broker.share, ",".join(broker.share_files)))
+    elif command == "share-dirs":
+        for directory in found.share_dirs():
+            print(directory)
+    elif command == "set-up":
+        import nsight_status
+        import nsight_hostrec
+        home = nsight_hostrec.nsight_home()
+        for name, ok in nsight_status.set_up(found, home):
+            print("%s\t%s" % (name, "true" if ok else "false"))
+    elif command == "check-gpu":
+        handler = found.check_gpu_for(rest[0])
+        if handler is None:
+            return 1
+        print(handler)
+    else:
+        if rest[0] not in found.configure_commands():
+            return 1
+        print(" ".join(found.configure_flags(rest[0])))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""stop-verify — frontmatter Stop hook for the verify role.
+
+Owns verify's outcome resolution; shared plumbing is run_hook. verify writes the
+VERIFICATION RECORD — the independent re-check of a committed candidate. The fold branches
+on `verdict` (verified|neutral → adversary_required; failed → discard, or confirm on a
+baseline). `failed` means the CORRECTNESS GATE failed, and only that; a correct-but-slower
+candidate is `neutral` with a negative `claim.material`, so a regression flows to the
+adversary (which adjudicates it), never auto-discarded. `evidence_level` + `claim.material`
+(signed: + faster / − slower / ≈0 lateral) are carried into the adversary message to scale
+its depth. `artifacts` (the files in its artifact directory) are captured generically
+by run_hook — they are the inert record the adversary later inspects. A material claim
+missing what the cycle's domain requires of its kind (the manifest's `claim_evidence`) among
+the files of verify's own artifact directory sends verify back once (check); the close-out
+measurement of origin against HEAD is exempt.
+No parseable verdict → unresolved: verify_required stays open (a "commit with no
+verification record" is not accepted). The full analysis lives in the file `report` points to.
+"""
+from _nsight_fold import CLOSEOUT_INTENT
+from _nsight_knowledge import CLAIM_KINDS, cycle_state, domain_dir, read_manifest
+from _nsight_hooklib import run_hook
+
+_VERDICTS = ('verified', 'failed', 'neutral')
+_LEVELS = ('mechanical', 'differential', 'independent', 'judgment')
+
+
+def resolve(rec):
+    if rec is None:
+        return {'verdict': 'unresolved'}, ['    (no parseable verification record — check agent output)']
+    verdict = rec.get('verdict')
+    if verdict not in _VERDICTS:
+        return {'verdict': 'unresolved'}, [f'    (unrecognized verdict {verdict!r} — verify_required stays open)']
+
+    event_outcome = {'verdict': verdict}
+    level = rec.get('evidence_level')
+    event_outcome['evidence_level'] = level if level in _LEVELS else '?'
+
+    # claim: kind and material are carried through for the adversary message and the trace;
+    # material scales the adversary's depth.
+    claim = rec.get('claim') if isinstance(rec.get('claim'), dict) else {}
+    kind = claim.get('kind') if claim.get('kind') in CLAIM_KINDS else None
+    event_outcome['claim'] = {'kind': kind, 'material': claim.get('material')}
+
+    summary = [f'    verdict: {verdict}',
+               f'    evidence_level: {event_outcome["evidence_level"]}',
+               f'    claim: kind={kind} material={claim.get("material")}']
+    # `artifacts` + `report` are captured generically by run_hook.
+    return event_outcome, summary
+
+
+def required_evidence(domain, kind):
+    """What the cycle's domain requires a claim of `kind` to carry: its manifest's
+    `claim_evidence[kind]`, a list of {"any_of": [suffix, ...], "describe": text}, each an item
+    the claim needs one file of. [] when the domain declares none (or is none). Malformed
+    entries are left out."""
+    d = domain_dir(domain) if domain else None
+    evidence = read_manifest(d).get('claim_evidence') if d else None
+    items = evidence.get(kind) if isinstance(evidence, dict) else None
+    out = []
+    for item in items if isinstance(items, list) else []:
+        suffixes = item.get('any_of') if isinstance(item, dict) else None
+        describe = item.get('describe') if isinstance(item, dict) else None
+        if (isinstance(suffixes, list) and suffixes and isinstance(describe, str) and describe
+                and all(isinstance(s, str) and s.startswith('.') for s in suffixes)):
+            out.append((tuple(suffixes), describe))
+    return out
+
+
+def check(rec, session_root, artifact_dir):
+    """A material claim (material not 0) missing an item the cycle's domain requires of its
+    kind, among the files of this verify's own artifact directory, breaks the domain's
+    measurement contract: send verify back once to collect it. The close-out compares two
+    accepted checkpoints whose cycles collected theirs, and needs none."""
+    claim = rec.get('claim') if isinstance(rec.get('claim'), dict) else {}
+    material = claim.get('material')
+    if not isinstance(material, (int, float)) or isinstance(material, bool) or material == 0:
+        return None
+    cycle = cycle_state()
+    if cycle['intent'] == CLOSEOUT_INTENT:
+        return None
+    required = required_evidence(cycle['domain'], claim.get('kind'))
+    if not required:
+        return None
+    # Anywhere under verify's own artifact directory counts, such as an nsys/ subdirectory the
+    # record lists whole.
+    own = session_root / artifact_dir
+    files = [p.name for p in own.rglob('*') if p.is_file()] if own.is_dir() else []
+    missing = [describe for suffixes, describe in required
+               if not any(name.endswith(s) for name in files for s in suffixes)]
+    if not missing:
+        return None
+    return ('Your record claims a %s of %s, which the %s domain requires to carry %s, collected '
+            'by this verification: an earlier role\'s does not count. Collect it in a job, copy '
+            'it into your artifact directory (%s/), and list it in `artifacts`. The claim\'s '
+            'value stays what it measured, the measure your domain knowledge names. If it cannot '
+            'be collected on this substrate, report the measurement failure instead of a number.'
+            % (claim.get('kind'), material, cycle['domain'], '; and '.join(missing), artifact_dir))
+
+
+if __name__ == '__main__':
+    run_hook('verify', resolve, check)

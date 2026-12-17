@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Removes an installed skill. Runs as the operator.
+# Usage: nsight-skill-remove <name>
+set -euo pipefail
+
+NSIGHT_HOME="${NSIGHT_HOME:-$HOME/.nsight}"
+SKILLS="$NSIGHT_HOME/skills"
+
+NAME="${1:?Usage: nsight-skill-remove <name>}"
+DEST="$SKILLS/$NAME"
+
+if ! [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    printf 'nsight-skill-remove: invalid skill name %q\n' "$NAME" >&2
+    exit 1
+fi
+
+if [ ! -d "$DEST" ]; then
+    echo "nsight-skill-remove: skill '$NAME' not found" >&2
+    exit 1
+fi
+
+rm -rf "$DEST"  # nsight-lint: ok DEST is ~/.nsight/skills/<name>, the operator's own
+echo "Removed skill '$NAME'."

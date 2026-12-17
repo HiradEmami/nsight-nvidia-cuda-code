@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The host's records of its sessions, for bin/nsight and the nsight-session-* scripts: every value
+validated by nsight_hostrec, every read of a clone through nsight_session.
+
+Usage:
+  nsight-hostrec check-name NAME exit 1, saying so, unless NAME is a session name (NAME_RE:
+                              3-64 lowercase letters, digits and hyphens, starting with a letter)
+  nsight-hostrec source PATH     PATH's real path when `nsight session accept` may fetch into it
+                              (check_source), else exit 1
+  nsight-hostrec field NAME KEY  one field of the host record, validated (nsight_hostrec), or
+                              nothing: every shell reader of host.json uses this
+  nsight-hostrec mounts NAME     (every launch) the host record's mounts as podman -v specs,
+                              NUL-separated, each host path re-checked (check_host_dir)
+  nsight-hostrec integrations NAME   the integrations recorded as set up at the session's last
+                              launch, as `nsight-integrations set-up` prints them
+                              (NAME<TAB>true|false); nothing when none is recorded
+  nsight-hostrec alias-owner ALIAS   the session whose host record has the alias ALIAS, or nothing
+  nsight-hostrec new-name        a random adjective-adjective-noun name that no session has as its
+                              name or alias, and that names neither a clone nor a host record
+  nsight-hostrec new-agent-id    a fresh conversation id (a UUID) for a session's main agent
+  nsight-hostrec route-dirs ROUTES BACKEND   the credentials/<dir> names the routes file ROUTES
+                              reads, one per line: each route's credentials_file
+                              (/credentials/<dir>/<file>), but BACKEND's own
+  nsight-hostrec projects-dir NAME   the host directory of NAME's Claude Code transcripts
+  nsight-hostrec activity        one line per session: NAME, a tab, and the epoch second it was
+                              last active (nsight_session.last_active), most recent first
+  nsight-hostrec changes NAME    whether NAME's clone has uncommitted changes: none (no git
+                              repository), clean, dirty or unchecked. Only for a session
+                              whose agent is not running
+  nsight-hostrec private-dir PATH    make the directory PATH 0700, reached without following a
+                              symlink; refused otherwise
+  nsight-hostrec check-mount HOST CONTAINER  exit 1, saying why, when HOST cannot be mounted at
+                              CONTAINER (check_host_dir, check_container_path)
+
+Writes (nsight_hostrec.init/update: locked, in place, each value checked as load() reads it):
+  nsight-hostrec init NAME SOURCE BASE       the new session's record
+  nsight-hostrec set NAME alias|backend VALUE
+  nsight-hostrec unset NAME alias
+  nsight-hostrec set-mounts NAME HOST:CONTAINER...
+  nsight-hostrec record-integrations NAME    which integrations are set up: stdin holds
+                                          `nsight-integrations set-up` (NAME<TAB>true|false);
+                                          and whether operator email is
+
+Exit status: 0 done, 1 refused, 2 usage.
+"""
+import json
+import os
+import random
+import re
+import sys
+import uuid
+
+from nsight_hostrec import NAME_RE, Refused, check_source
+import nsight_hostrec
+import nsight_session
+
+PROG = "nsight"
+
+
+def launch_mounts(name):
+    """The host record's mounts as podman -v specs, NUL-separated on stdout: nsight_hostrec has
+    re-checked each now (and gives its real path); any other is left out with a warning."""
+    rec = nsight_hostrec.load(name)
+    for e in rec.get("mount_errors", []):
+        print("nsight: %s not mounted" % e, file=sys.stderr)
+    for m in rec.get("mounts", []):
+        sys.stdout.write("%s:%s:ro\0" % (m["host"], m["container"]))
+
+
+def print_field(name, key):
+    """`field NAME KEY`: one validated field of the host record, or nothing."""
+    sys.stdout.write(nsight_hostrec.field(name, key))
+
+
+def activity():
+    """`activity`: every session with a clone or a host record, most recently active first."""
+    rows = [(nsight_session.last_active(n) or 0, n) for n in nsight_hostrec.session_names()]
+    for t, n in sorted(rows, key=lambda r: (-r[0], r[1])):
+        print("%s\t%d" % (n, t))
+
+
+def print_alias_owner(alias):
+    owner = nsight_hostrec.alias_owner(alias)
+    if owner:
+        print(owner)
+
+
+ADJECTIVES = (
+    "amber", "ancient", "autumn", "azure", "bitter", "black", "bold", "bright",
+    "broken", "calm", "cold", "cool", "copper", "crimson", "crystal", "dark",
+    "dawn", "deep", "delicate", "distant", "divine", "dry", "dusty", "empty",
+    "falling", "fierce", "floral", "fragrant", "free", "frozen", "gentle",
+    "golden", "green", "grey", "hidden", "hollow", "holy", "hushed", "icy",
+    "idle", "jade", "jagged", "lively", "lonely", "lucky", "misty", "moonlit",
+    "narrow", "night", "northern", "odd", "old", "pale", "patient", "polished",
+    "proud", "purple", "quiet", "rapid", "restless", "rough", "rugged", "rusty",
+    "sacred", "scattered", "shallow", "sharp", "shy", "silent", "silver",
+    "sleepy", "small", "snowy", "soft", "solitary", "sparkling", "still",
+    "stormy", "summer", "swift", "tall", "thin", "tiny", "twilight", "wandering",
+    "warm", "weathered", "white", "wild", "winter", "wispy", "withered", "young",
+)
+
+NOUNS = (
+    "beacon", "birch", "bloom", "boulder", "breeze", "brook", "canyon", "cedar",
+    "cliff", "cloud", "comet", "coral", "creek", "crystal", "dawn", "delta",
+    "dew", "drift", "dusk", "dust", "echo", "ember", "fern", "field", "flame",
+    "flint", "flower", "fog", "forest", "frost", "gale", "glade", "glacier",
+    "glimmer", "gorge", "grove", "harbor", "haze", "hill", "horizon", "island",
+    "lake", "leaf", "lightning", "marsh", "meadow", "mist", "moon", "moss",
+    "mountain", "night", "ocean", "pebble", "pine", "plain", "pond", "rain",
+    "rapids", "reef", "ridge", "river", "rock", "rose", "sea", "shadow",
+    "shore", "silence", "sky", "smoke", "snow", "spark", "spring", "stone",
+    "storm", "stream", "summit", "sunset", "surf", "tide", "timber", "trail",
+    "valley", "vapor", "violet", "wave", "wildflower", "wind", "wood",
+)
+
+
+def new_name():
+    """`new-name`: five tries at a name no session has as its name or alias, with no clone or
+    host-record directory."""
+    r = random.SystemRandom()
+    for _ in range(5):
+        name = "%s-%s-%s" % (r.choice(ADJECTIVES), r.choice(ADJECTIVES), r.choice(NOUNS))
+        dirs = (nsight_hostrec.sessions_dir() / name, nsight_hostrec.nsight_home() / "sessions" / name)
+        if not any(os.path.lexists(d) for d in dirs) and nsight_hostrec.alias_owner(name) is None:
+            print(name)
+            return
+    raise Refused("failed to generate a unique session name — try again")
+
+
+def route_dirs(routes, backend):
+    """`route-dirs ROUTES BACKEND`: the credentials directories the routes read, in order."""
+    try:
+        with open(routes) as f:
+            listed = json.load(f).get("routes", [])
+    except (OSError, ValueError):
+        listed = []
+    seen = []
+    for r in listed:
+        m = re.fullmatch(r"/credentials/([a-z][a-z0-9-]{1,31})/[A-Za-z0-9_][A-Za-z0-9._-]*",
+                         r.get("credentials_file", "") if isinstance(r, dict) else "")
+        if m and m[1] not in seen and m[1] != backend:
+            seen.append(m[1])
+            print(m[1])
+
+
+def private_dir(path):
+    """`private-dir PATH`: chmod 0700 through a descriptor opened without following a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fchmod(fd, 0o700)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise Refused("%s: %s" % (nsight_hostrec.shown(path), e.strerror))
+
+
+def set_mounts(name, *specs):
+    mounts = []
+    for spec in specs:
+        host, sep, container = spec.partition(":")
+        if not sep:
+            raise Refused("not HOST:CONTAINER: %s" % nsight_hostrec.shown(spec))
+        mounts.append({"host": host, "container": container})
+    nsight_hostrec.update(name, mounts=mounts)
+
+
+def check_name(name):
+    if not NAME_RE.fullmatch(name):
+        raise Refused("invalid session name %s: 3-64 lowercase letters, digits and hyphens, "
+                      "starting with a letter" % nsight_hostrec.shown(name))
+
+
+def check_mount(host, container):
+    nsight_hostrec.check_host_dir(host)
+    nsight_hostrec.check_container_path(container)
+
+
+def print_integrations(name):
+    """`integrations NAME`: the record's {integration: set up?}, one line each."""
+    for integration, state in sorted((nsight_hostrec.load(name).get("integrations") or {}).items()):
+        print("%s\t%s" % (integration, "true" if state else "false"))
+
+
+def record_integrations(name):
+    """stdin: one `NAME<TAB>true|false` line per integration (`nsight-integrations set-up`); also
+    records whether operator email is set up."""
+    from nsight_notify import config
+    found = {}
+    for line in sys.stdin:
+        integration, _, state = line.rstrip("\n").partition("\t")
+        if integration and state in ("true", "false"):
+            found[integration] = state == "true"
+    nsight_hostrec.update(name, integrations=found, notify=config.set_up(nsight_hostrec.nsight_home()))
+
+
+def set_field(name, key, value):
+    if key not in ("alias", "backend"):
+        raise Refused("set takes alias or backend, not %s" % nsight_hostrec.shown(key))
+    nsight_hostrec.update(name, **{key: value})
+
+
+def unset_field(name, key):
+    if key != "alias":
+        raise Refused("unset takes alias, not %s" % nsight_hostrec.shown(key))
+    nsight_hostrec.update(name, alias=None)
+
+
+# command: (handler, how many arguments it takes, or None for one or more after NAME,
+#           whether its first argument is a session name)
+COMMANDS = {
+    "source": (lambda path: print(check_source(path)), 1, False),
+    "field": (print_field, 2, True),
+    "mounts": (launch_mounts, 1, True),
+    "alias-owner": (print_alias_owner, 1, True),
+    "new-name": (new_name, 0, False),
+    "new-agent-id": (lambda: print(uuid.uuid4()), 0, False),
+    "route-dirs": (route_dirs, 2, False),
+    "private-dir": (private_dir, 1, False),
+    "projects-dir": (lambda name: print(nsight_session.projects_dir(name)), 1, True),
+    "activity": (activity, 0, False),
+    "changes": (lambda name: print(nsight_session.changes(nsight_hostrec.sessions_dir() / name)), 1, True),
+    "init": (nsight_hostrec.init, 3, True),
+    "set": (set_field, 3, True),
+    "unset": (unset_field, 2, True),
+    "set-mounts": (set_mounts, None, True),
+    "check-mount": (check_mount, 2, False),
+    "check-name": (check_name, 1, False),
+    "integrations": (print_integrations, 1, True),
+    "record-integrations": (record_integrations, 1, True),
+}
+
+
+def main():
+    command, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
+    handler, count, named = COMMANDS.get(command, (None, 0, False))
+    if handler is None or (len(args) != count if count is not None else len(args) < 2) \
+            or (named and not NAME_RE.fullmatch(args[0])):
+        sys.stderr.write(__doc__)
+        return 2
+    try:
+        handler(*args)
+    except (Refused, ValueError, OverflowError) as e:
+        print("%s: %s" % (PROG, e), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

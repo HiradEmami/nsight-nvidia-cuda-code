@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name = "modal"
+description = "GPU jobs and builds in Modal Sandboxes, through a per-session host broker that holds the operator's Modal token"
+
+[host]
+session = "host/session"
+
+[configure]
+command = "modal"
+handler = "host/configure"
+flags = ["--secret-stdin", "--no-check"]
+configured = "credentials/modal/modal.json"
+
+[broker]
+state = "modal/sessions"
+
+[substrate]
+kind = "modal"
+hint = "GPUs in Modal Sandboxes (pay per second; the operator's Modal workspace is billed), Nsight Compute and Systems included; jobs see no host directories"
+
+[meter]
+
+[status]
+run = "host/status"

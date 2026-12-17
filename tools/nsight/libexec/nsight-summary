@@ -1,0 +1,686 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+Show a session summary: duration, human turns, the measured spend and token usage, tool
+breakdown, and subagent invocation counts.
+
+Spend comes from the meters, never from the transcripts: the inference meter (the credential
+proxy's counts.json priced at prices.json by nsight_pricing), every other meter's reading
+(meters/<name>.json), each with its cap from the host record's limits.cost_usd, and what
+integrations without a meter of their own report (nsight_sessionview.external_spend). On the host
+they sit in $NSIGHT_HOME/sessions/<name>/; in the container, in the clone's .nsight/.
+
+Usage:
+  nsight-summary <session-name>   # on the host (bin/nsight)
+  nsight-summary                  # inside the session container — derives session from git branch
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+import nsight_jobs
+import nsight_pricing
+import nsight_safefs
+import nsight_sessionview
+
+# IS_SANDBOX=1 is set in the agent image ENV. When nsight-summary is called from
+# bin/nsight on the host (session accept / session summary), IS_SANDBOX is unset
+# and paths are resolved from the operator's $NSIGHT_HOME / $NSIGHT_SESSIONS.
+_IS_SANDBOX = os.environ.get('IS_SANDBOX', '') == '1'
+if _IS_SANDBOX:
+    SESSIONS = Path('/home/nsight-user/.nsight-sessions')
+    PROJECT_BASE = Path('/home/nsight-user/.claude/projects')
+else:
+    import nsight_hostrec
+    import nsight_provider
+    import nsight_session
+    SESSIONS = nsight_hostrec.sessions_dir()
+
+_ENV_VAR_RE = re.compile(r'^[A-Z_][A-Z0-9_]*=')
+
+
+# The agent writes its clone and its transcripts: every file is read through nsight_safefs (no
+# link at any step, regular files only) from a trusted root, and bounded.
+
+
+def _project_dir(session_name):
+    """The directory of the session's Claude Code transcripts, which Claude Code names after
+    the clone's path in the container."""
+    if not _IS_SANDBOX:
+        return nsight_session.projects_dir(session_name)
+    slug = str(SESSIONS / session_name).replace('/', '-').replace('.', '-')  # nsight-lint: ok a name
+    return PROJECT_BASE / slug
+
+
+def _safe_json(root, rel, limit):
+    """The JSON object in the regular file root/rel, or None: absent, a link on the way, over
+    `limit` bytes, not JSON or not an object."""
+    try:
+        fd = nsight_safefs.open_root(root)
+    except ValueError:
+        return None
+    try:
+        data = nsight_safefs.read_small(fd, rel, limit + 1)
+    except (ValueError, OSError):
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        return None
+    try:
+        doc = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+_LINE_MAX = 1 << 20        # a longer line is skipped
+_NAMES_MAX = 10_000        # distinct tool names; past it, they count as "other"
+_TOTAL_MAX = 1 << 30       # bytes read across every transcript
+_LINES_MAX = 4_000_000     # lines parsed across every transcript
+
+
+def _safe_lines(root, rel, budget):
+    """The lines (bytes) of the regular file root/rel (nsight_safefs.open_file), read in chunks; a
+    line over _LINE_MAX is skipped. `budget` is a one-item list of bytes left to read (shared by
+    every file); reading stops when it runs out."""
+    try:
+        rfd = nsight_safefs.open_root(root)
+    except ValueError:
+        return
+    f = None
+    try:
+        f = nsight_safefs.open_file(rfd, rel)
+        rest, skipping = b'', False
+        while budget[0] > 0:
+            chunk = os.read(f, min(1 << 20, budget[0]))
+            if not chunk:
+                break
+            budget[0] -= len(chunk)
+            pieces = (rest + chunk).split(b'\n')
+            rest = pieces.pop()
+            for piece in pieces:
+                if skipping:
+                    skipping = False  # the end of a skipped long line
+                    continue
+                if len(piece) <= _LINE_MAX:
+                    yield piece
+            if len(rest) > _LINE_MAX:
+                rest, skipping = b'', True
+        if rest and not skipping and len(rest) <= _LINE_MAX:
+            yield rest
+    except (ValueError, OSError):
+        return
+    finally:
+        if f is not None:
+            os.close(f)
+        os.close(rfd)
+
+
+def _safe_list(root, rel, suffix):
+    """Names in the directory root/rel (reached without a symlink) ending in `suffix`."""
+    try:
+        rfd = nsight_safefs.open_root(root)
+    except ValueError:
+        return []
+    try:
+        fd = nsight_safefs.walk_dir(rfd, Path(rel).parts)
+        try:
+            return sorted(n for n in os.listdir(fd) if n.endswith(suffix))
+        finally:
+            os.close(fd)
+    except (ValueError, OSError):
+        return []
+    finally:
+        os.close(rfd)
+
+
+def _read_source(session_dir: Path) -> str:
+    """The session's source as the host record names it (on the host, validated by nsight_hostrec
+    and ~ for the home directory; in the container, the copy mounted at .nsight/host.json)."""
+    if _IS_SANDBOX:
+        src = (_safe_json(session_dir, '.nsight/host.json', _HOST_RECORD_MAX) or {}).get('source')
+        return src if isinstance(src, str) and src else '—'
+    src = nsight_hostrec.load(session_dir.name).get('source_text', '')
+    return nsight_provider.home_path(src) if src else '—'
+
+
+def _read_external_spend(session_dir: Path):
+    """What integrations report as spent outside the agent's own tokens (their session views'
+    `external_spend`): [{label, usd, detail, integration}], empty when nothing is recorded."""
+    try:
+        found = nsight_sessionview.discover(Path(__file__).resolve().parent)
+        return nsight_sessionview.external_spend(found, session_dir)
+    except Exception:
+        return []
+
+
+# ── the meters ────────────────────────────────────────────────────────────────
+# The files the hooks read (agent/hooks/_nsight_limits.py), read under the same rules
+# (nsight_pricing) and limits (tests/test_validator_copies.py pins them): no link at any step,
+# regular files only, bounded; anything unusable is no data. Meter files not named after a
+# meter are left out before the file limit applies.
+
+_INFERENCE_MAX = 64 << 10
+_METER_MAX = 16 << 10
+_METER_FILES_MAX = 16
+_HOST_RECORD_MAX = 64 << 10
+_CLAMP = nsight_pricing.MAX_COST_CAP  # an amount shown is at most this
+
+
+def _usd(v):
+    return min(float(v), _CLAMP)
+
+
+def _meter_root(session_name, session_dir):
+    """(directory, prefix): where the session's meters/, prices.json and host.json are."""
+    if _IS_SANDBOX:
+        return session_dir, '.nsight'
+    return nsight_hostrec.nsight_home() / 'sessions' / session_name, ''
+
+
+def _version_one(doc):
+    return doc if doc is not None and type(doc.get('version')) is int and doc['version'] == 1 else None
+
+
+def _read_inference(root, prefix):
+    """nsight_pricing.price_counts of counts.json (version 1) at prices.json (version 1, a known
+    format); without usable prices, nsight_pricing.sum_tokens of the counts with "spent" None (a
+    preset with no [prices] has no prices.json). None when there are no usable counts."""
+    counts = _version_one(_safe_json(root, Path(prefix, 'meters', 'inference', 'counts.json'),
+                                     _INFERENCE_MAX))
+    if counts is None:
+        return None
+    prices = _version_one(_safe_json(root, Path(prefix, 'prices.json'), _INFERENCE_MAX))
+    priced = None
+    if prices is not None and prices.get('format') in nsight_pricing.USAGE_FORMATS:
+        priced = nsight_pricing.price_counts(counts, prices)
+    if priced is not None:
+        return priced
+    summed = nsight_pricing.sum_tokens(counts)
+    return None if summed is None else dict(summed, spent=None, coverage='partial')
+
+
+def _read_meters(root, prefix):
+    """{meter: {'usd', 'coverage'}} from meters/<meter>.json other than the inference meter's:
+    the first _METER_FILES_MAX files named after a meter, each a valid reading (nsight_pricing.valid_reading)
+    of at most _METER_MAX bytes."""
+    names = [n for n in _safe_list(root, Path(prefix, 'meters'), '.json')
+             if n != 'inference.json' and nsight_pricing.METER_RE.fullmatch(n[:-len('.json')])]
+    out = {}
+    for name in names[:_METER_FILES_MAX]:
+        stem = name[:-len('.json')]
+        r = _safe_json(root, Path(prefix, 'meters', name), _METER_MAX)
+        if nsight_pricing.valid_reading(stem, r):
+            out[stem] = {'usd': _usd(r['spent']), 'coverage': r['coverage']}
+    return out
+
+
+def _read_caps(root, prefix):
+    """{meter: cap} from the host record's limits.cost_usd (nsight_pricing.parse_limits); {} on any
+    problem."""
+    rec = _safe_json(root, Path(prefix, 'host.json'), _HOST_RECORD_MAX)
+    return nsight_pricing.parse_limits(rec.get('limits'))[0].get('cost_usd', {}) if rec else {}
+
+
+def _model_name(model, width=28):
+    """A model name cut to `width` characters, its last one an ellipsis when cut."""
+    return model if len(model) <= width else model[:width - 1] + '…'
+
+
+def _spend_lines(inference, meters, caps, external):
+    """The Spend block's lines: the inference meter (naming its model when there is one, each
+    model's cost when there are several, "unpriced" without prices), the other meters by name,
+    then what integrations without a meter report; a total of the dollar amounts, marked an
+    estimate when any part is one or is unpriced, when there is more than one line."""
+    lines, total, shown, partial = [], 0.0, 0, False
+
+    def estimate(coverage):
+        return '' if coverage == 'complete' else ' (estimate)'
+
+    def line(name, usd, coverage, note=''):
+        cap = ' of $%.2f budget' % caps[name] if name in caps else ''
+        return f"    {name:<20} ~${usd:.2f}{cap}{note}{estimate(coverage)}"
+
+    if inference is not None and inference['spent'] is None:
+        lines.append(f"    {'inference':<20} unpriced (the preset has no [prices] and its provider does not report cost)")
+        shown, partial = shown + 1, True
+    elif inference is not None:
+        models = inference['models']
+        one = f' ({_model_name(next(iter(models)))})' if len(models) == 1 else ''
+        lines.append(line('inference', _usd(inference['spent']), inference['coverage'], one))
+        if len(models) > 1:
+            for m in sorted(models, key=lambda m: (-models[m]['usd'], m)):
+                lines.append(f"      {_model_name(m):<28} ~${_usd(models[m]['usd']):.2f}"
+                             f"{estimate(models[m]['coverage'])}")
+        total, shown = total + _usd(inference['spent']), shown + 1
+        partial = partial or inference['coverage'] != 'complete'
+    for name in sorted(meters):
+        lines.append(line(name, meters[name]['usd'], meters[name]['coverage']))
+        total, shown = total + meters[name]['usd'], shown + 1
+        partial = partial or meters[name]['coverage'] != 'complete'
+    for item in external:
+        if item.get('integration') in meters or not nsight_pricing.amount(item.get('usd')):
+            continue  # its own meter counts it, or no amount
+        usd = _usd(item['usd'])
+        detail = f"  ({item['detail']})" if item.get('detail') else ''
+        lines.append(f"    {item['label']:<20} ~${usd:.2f}{detail}")
+        total, shown = total + usd, shown + 1
+        partial = partial or item.get('estimate') is True
+    if not shown:
+        return ['    no metered spend recorded']
+    if shown > 1:
+        lines += ['    ' + '─' * 13, f"    {'Session total':<20} ~${total:.2f}{' (estimate)' if partial else ''}"]
+    return lines
+
+
+def _token_lines(tokens):
+    """The measured token table from price_counts' per-bucket sums."""
+    inp, cr, out = tokens.get('input', 0), tokens.get('cache_read', 0), tokens.get('output', 0)
+    cw = sum(tokens.get(b, 0) for b in ('cache_write_5m', 'cache_write_1h', 'cache_write'))
+    return [f"    {'Input (non-cached)':<24} {inp:>12,}",
+            f"    {'Cache write':<24} {cw:>12,}",
+            f"    {'Cache read':<24} {cr:>12,}",
+            f"    {'Output':<24} {out:>12,}",
+            f"    {'':24} {'─' * 13}",
+            f"    {'Effective input':<24} {inp + cw + cr:>12,}"]
+
+
+def _bash_key(command: str) -> str:
+    """Extract the primary command word from a shell command string."""
+    tokens = command.strip().split()
+    i = 0
+    # Skip env var assignments (VAR=value before the command)
+    while i < len(tokens) and _ENV_VAR_RE.match(tokens[i]):
+        i += 1
+    if i >= len(tokens):
+        return 'Bash'
+    tok = tokens[i]
+    # Strip path prefix (e.g. /usr/bin/python3 → python3)
+    cmd_name = tok.split('/')[-1]
+    return f'Bash({cmd_name})'
+
+
+# Most user-role entries are NOT the operator: subagent-completion notifications, hook
+# context, reminders, tool_result carriers, and the orchestrator's briefs (in subagent
+# transcripts) all use role "user". Claude Code marks a genuinely operator-typed turn
+# POSITIVELY: origin.kind == "human". Keying on the positive signal, not a blocklist of injected
+# forms, makes an unseen injected shape default to "not a human turn".
+def _is_human_turn(obj: dict) -> bool:
+    """True iff a top-level user-role entry is an operator-typed turn, per its origin marker."""
+    origin = obj.get('origin')
+    return isinstance(origin, dict) and origin.get('kind') == 'human'
+
+
+class Tally:
+    """What a session's transcripts say, as the parsers record it: operator-typed turns, calls by
+    tool name (a spawned agent as Agent(<role>)), the first and last timestamps, and the
+    reasoning efforts by turn count."""
+
+    def __init__(self):
+        self.human_turns = 0
+        self.tool_counts: dict[str, int] = defaultdict(int)
+        self.first = self.last = None
+        self.efforts: dict[str, int] = defaultdict(int)
+
+    def human_turn(self):
+        self.human_turns += 1
+
+    def seen_at(self, entry):
+        """Note the time in the entry's "timestamp", if it has a readable one."""
+        text = entry.get('timestamp')
+        if not isinstance(text, str):
+            return
+        try:
+            when = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        except ValueError:
+            return
+        self.first = when if self.first is None else min(self.first, when)
+        self.last = when if self.last is None else max(self.last, when)
+
+    def tool_call(self, name):
+        """Count a call to `name`; past _NAMES_MAX distinct names, new ones count as "other"."""
+        if not isinstance(name, str):
+            return
+        if name not in self.tool_counts and len(self.tool_counts) >= _NAMES_MAX:
+            name = 'other'
+        self.tool_counts[name] += 1
+
+    def reasoning_effort(self, effort):
+        """Count a turn run at `effort`, if it is a plain word."""
+        if isinstance(effort, str) and _EFFORT_RE.fullmatch(effort) \
+                and (effort in self.efforts or len(self.efforts) < _EFFORTS_MAX):
+            self.efforts[effort] += 1
+
+
+def _entries(base, files, budget, lines_left):
+    """(file, entry) for each JSON object line of the regular files `files` (paths below `base`,
+    read without a link), within the shared `budget` of bytes and `lines_left` of lines."""
+    for path in files:
+        for line in _safe_lines(base, path, budget):
+            if lines_left[0] <= 0:
+                return
+            lines_left[0] -= 1
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(obj, dict):
+                yield path, obj
+
+
+_BAD_ENTRY = (AttributeError, TypeError, ValueError, KeyError, RecursionError)
+
+
+def _parse(backend, project_dir: Path, session_dir: Path) -> Tally:
+    """The session's transcripts, read as its backend writes them: Claude Code's in
+    `project_dir`, Codex's rollouts in the clone `session_dir`."""
+    return _parse_codex(session_dir) if backend == 'codex' else _parse_claude(project_dir)
+
+
+def _backend(root, prefix):
+    """The session's backend per the host record: claude (absent or unknown) or codex."""
+    rec = _safe_json(root, Path(prefix, 'host.json'), _HOST_RECORD_MAX) or {}
+    return 'codex' if rec.get('backend') == 'codex' else 'claude'
+
+
+# ── Claude Code ───────────────────────────────────────────────────────────────
+
+def _parse_claude(project_dir: Path) -> Tally:
+    """A Claude Code session's transcripts: projects/<slug>/*.jsonl and, below each conversation,
+    its subagents' (<conversation>/subagents/*.jsonl)."""
+    tally = Tally()
+    # project_dir is projects/<slug>: the slug and everything below are reached without
+    # following a symlink.
+    base, slug = project_dir.parent, project_dir.name
+    files = []
+    if not project_dir.is_symlink() and project_dir.is_dir():
+        files = [Path(slug) / n for n in _safe_list(base, slug, '.jsonl')]
+        for sub in _safe_list(base, slug, ''):
+            files += [Path(slug) / sub / 'subagents' / n
+                      for n in _safe_list(base, Path(slug) / sub / 'subagents', '.jsonl')]
+
+    for path, entry in _entries(base, files, [_TOTAL_MAX], [_LINES_MAX]):
+        try:
+            _claude_entry(tally, entry, in_subagent='subagents' in path.parts)
+        except _BAD_ENTRY:
+            continue  # an entry not shaped as expected: skipped
+    return tally
+
+
+def _claude_entry(tally, entry, in_subagent):
+    """Record one Claude Code transcript entry."""
+    tally.seen_at(entry)
+    kind = entry.get('type')
+    if kind == 'user':
+        # Human turns exist only in the orchestrator's top-level conversation; a subagent never
+        # talks to the operator (its user-role entries are the orchestrator's briefs and injected
+        # context).
+        if not in_subagent and _is_human_turn(entry):
+            tally.human_turn()
+    elif kind == 'assistant':
+        # Tool calls count in every transcript, subagents' too: each block appears once.
+        content = entry.get('message', {}).get('content', [])
+        for block in content if isinstance(content, list) else []:
+            if isinstance(block, dict) and block.get('type') == 'tool_use':
+                tally.tool_call(_claude_tool_key(block))
+
+
+def _claude_tool_key(block):
+    """What a tool_use block counts under: Bash(<command>), Agent(<role>), else its name."""
+    name, args = block.get('name', ''), block.get('input', {})
+    if name == 'Bash':
+        return _bash_key(args.get('command', ''))
+    if name == 'Agent':
+        role = args.get('subagent_type', '')
+        return f'Agent({role})' if role else 'Agent'
+    return name
+
+
+# ── Codex ─────────────────────────────────────────────────────────────────────
+# Rollouts (one JSON object per line: {"timestamp", "type", "payload"}) live in the clone, in
+# .nsight/codex/sessions/YYYY/MM/DD/rollout-*.jsonl (agent/codex/launch). A rollout is the
+# orchestrator's or, for a spawned agent, a subagent's: its session_meta says which.
+_CODEX_ROLLOUTS = Path('.nsight', 'codex', 'sessions')
+_CODEX_FILES_MAX = 10_000
+_EFFORT_RE = re.compile(r'[a-z]{1,12}')
+_EFFORTS_MAX = 8           # distinct reasoning efforts
+
+
+def _codex_rollouts(session_dir):
+    """The rollout files under the clone's .nsight/codex/sessions, oldest first (the date
+    directories sort that way), each as a path below `session_dir`."""
+    files = []
+    for year in _safe_list(session_dir, _CODEX_ROLLOUTS, ''):
+        for month in _safe_list(session_dir, _CODEX_ROLLOUTS / year, ''):
+            for day in _safe_list(session_dir, _CODEX_ROLLOUTS / year / month, ''):
+                where = _CODEX_ROLLOUTS / year / month / day
+                files += [where / n for n in _safe_list(session_dir, where, '.jsonl')
+                          if n.startswith('rollout-')]
+                if len(files) >= _CODEX_FILES_MAX:
+                    return files[:_CODEX_FILES_MAX]
+    return files
+
+
+class _Rollout:
+    """Where a rollout stands as its entries are read: whether it is a spawned agent's, and how
+    many messages the user side has sent so far."""
+
+    def __init__(self):
+        self.is_subagent = False
+        self.user_messages = 0
+
+
+def _parse_codex(session_dir: Path) -> Tally:
+    """A Codex session's rollouts."""
+    tally = Tally()
+    rollout, current = _Rollout(), None
+    for path, entry in _entries(session_dir, _codex_rollouts(session_dir),
+                                [_TOTAL_MAX], [_LINES_MAX]):
+        if path != current:
+            rollout, current = _Rollout(), path
+        try:
+            _codex_entry(tally, rollout, entry)
+        except _BAD_ENTRY:
+            continue  # an entry not shaped as expected: skipped
+    return tally
+
+
+def _codex_entry(tally, rollout, entry):
+    """Record one Codex rollout entry."""
+    tally.seen_at(entry)
+    payload = entry.get('payload')
+    if not isinstance(payload, dict):
+        return
+    kind = entry.get('type')
+    if kind == 'session_meta':
+        rollout.is_subagent = _is_codex_subagent(payload)
+    elif kind == 'turn_context':
+        tally.reasoning_effort(_codex_effort(payload))
+    elif kind == 'response_item':
+        name = _codex_tool_key(payload)
+        if name:
+            tally.tool_call(name)
+    elif kind == 'event_msg':
+        message = _codex_user_message(payload)
+        if message is not None:
+            # The launcher starts a new conversation with "Begin.", which the operator did not
+            # type; a spawned agent's messages are the orchestrator's briefs.
+            first_is_begin = rollout.user_messages == 0 and _item_text(message).strip() == 'Begin.'
+            if not rollout.is_subagent and not first_is_begin:
+                tally.human_turn()
+            rollout.user_messages += 1
+
+
+def _is_codex_subagent(meta):
+    """True iff a rollout's session_meta marks a spawned agent: its source is a table naming
+    the subagent, or its thread source says so."""
+    source = meta.get('source')
+    return (isinstance(source, dict) and any('subagent' in str(k).lower() for k in source)
+            or str(meta.get('thread_source', '')).lower() == 'subagent')
+
+
+def _codex_user_message(payload):
+    """The item of a completed user message in an event_msg payload, else None."""
+    item = payload.get('item')
+    if payload.get('type') == 'item_completed' and isinstance(item, dict) \
+            and item.get('type') == 'UserMessage':
+        return item
+    return None
+
+
+def _item_text(item):
+    content = item.get('content')
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return ''.join(c.get('text', '') for c in content
+                       if isinstance(c, dict) and isinstance(c.get('text'), str))
+    return ''
+
+
+def _codex_effort(context):
+    """The reasoning effort a turn ran at: its own, else its collaboration mode's; None when
+    none is set (the model's default)."""
+    if context.get('effort') is not None:
+        return context['effort']
+    mode = context.get('collaboration_mode')
+    settings = mode.get('settings') if isinstance(mode, dict) else None
+    return settings.get('reasoning_effort') if isinstance(settings, dict) else None
+
+
+def _codex_tool_key(item):
+    """What a response_item counts under when it is a tool call (else None): its tool's name, a
+    spawned agent as Agent(<role>), as Claude's Agent calls are."""
+    if item.get('type') not in ('function_call', 'custom_tool_call', 'local_shell_call'):
+        return None
+    name = item.get('name') or ('shell' if item.get('type') == 'local_shell_call' else '')
+    if not isinstance(name, str) or not name:
+        return None
+    if name.endswith('spawn_agent'):  # Codex namespaces it: collaborationspawn_agent
+        try:
+            args = json.loads(item.get('arguments') or '{}')
+        except (ValueError, RecursionError):
+            args = {}
+        role = args.get('agent_type') if isinstance(args, dict) else None
+        return f'Agent({role})' if isinstance(role, str) and role else 'Agent'
+    return name
+
+
+def _fmt_duration(delta_seconds: float) -> str:
+    secs = int(delta_seconds)
+    h, rem = divmod(secs, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f'{h}h {m}m'
+    if m:
+        return f'{m}m {s}s'
+    return f'{s}s'
+
+
+def _fmt_ts(ts: datetime) -> str:
+    return ts.strftime('%Y-%m-%d %H:%M UTC')
+
+
+def main():
+    sys.stdout = nsight_jobs.TerminalSafeStream(sys.stdout)
+    sys.stderr = nsight_jobs.TerminalSafeStream(sys.stderr)
+    if len(sys.argv) > 1:
+        session_name = sys.argv[1]
+    else:
+        try:
+            branch = subprocess.check_output(
+                ['git', 'branch', '--show-current'],
+                stderr=subprocess.DEVNULL,
+            ).decode().strip()
+            session_name = branch.removeprefix('nsight/')
+        except Exception:
+            print('nsight-summary: could not determine session name', file=sys.stderr)
+            sys.exit(1)
+
+    session_dir = SESSIONS / session_name
+
+    root, prefix = _meter_root(session_name, session_dir)
+    seen = _parse(_backend(root, prefix), _project_dir(session_name), session_dir)
+    inference = _read_inference(root, prefix)
+    meters = _read_meters(root, prefix)
+    external = _read_external_spend(session_dir)
+
+    if (not seen.first and not seen.human_turns and not seen.tool_counts and inference is None
+            and not meters and not external):
+        print(f'nsight-summary: no data found for session \'{session_name}\'')
+        return
+
+    goal   = nsight_sessionview.goal(session_dir) or '—'
+    source = _read_source(session_dir)
+
+    W = 58
+    sep = '─' * W
+
+    print()
+    print(f"  Session summary  [{session_name}]")
+    print(f"  {sep}")
+    print(f"  {'Repo':<22} {source}")
+    print(f"  {'Goal':<22} {goal}")
+    if seen.efforts:  # as Codex records it; Claude Code's transcripts do not carry one
+        print(f"  {'Reasoning effort':<22} "
+              + ', '.join(sorted(seen.efforts, key=lambda e: (-seen.efforts[e], e))))
+
+    # Duration
+    if seen.first:
+        elapsed = (seen.last - seen.first).total_seconds()
+        print(f"  {'Started':<22} {_fmt_ts(seen.first)}")
+        print(f"  {'Last seen':<22} {_fmt_ts(seen.last)}  ({_fmt_duration(elapsed)})")
+    if seen.first or seen.human_turns:
+        print(f"  {'Human turns':<22} {seen.human_turns}")
+
+    # Spend, as the meters and the integrations record it
+    print()
+    print("  Spend")
+    for line in _spend_lines(inference, meters, _read_caps(root, prefix), external):
+        print(line)
+
+    # Token usage, as the inference meter counted it
+    if inference is not None and inference['tokens']:
+        print()
+        print("  Token usage  (measured)")
+        for line in _token_lines(inference['tokens']):
+            print(line)
+
+    # Subagents
+    subagent_keys = sorted(
+        (k for k in seen.tool_counts if k.startswith('Agent(')),
+        key=lambda k: -seen.tool_counts[k],
+    )
+    if subagent_keys:
+        print()
+        print(f"  Subagents")
+        for k in subagent_keys:
+            label = k[len('Agent('):-1]  # strip Agent( ... )
+            n = seen.tool_counts[k]
+            inv = 'invocation' if n == 1 else 'invocations'
+            print(f"    {label:<20} {n}  {inv}")
+
+    # Tool calls (non-Agent, top 10)
+    other_tools = {k: v for k, v in seen.tool_counts.items() if not k.startswith('Agent(')}
+    if other_tools:
+        print()
+        ranked = sorted(other_tools.items(), key=lambda kv: -kv[1])
+        print(f"  Tool calls  (top {min(10, len(ranked))} by count)")
+        for k, n in ranked[:10]:
+            print(f"    {k:<28} {n:>5}")
+
+    print()
+
+
+if __name__ == '__main__':
+    main()

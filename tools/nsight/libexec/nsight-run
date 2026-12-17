@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run a build, gate, benchmark or any command on the session's substrate.
+
+Usage:
+  nsight-run describe [--kind KIND]    what a kind offers (default: the session's), and its pin
+  nsight-run pin   [--kind KIND] GPU   pin the session's kind and GPU; fetch and probe the job
+                                    environment there
+  nsight-run build [TREES] [OPTIONS]                 build each tree (commands.build)
+  nsight-run run   [TREES] [--rounds N] [--time-min N] [OPTIONS] -- ARGV...
+  nsight-run gate  [TREES] [--rounds N] [--time-min N] [OPTIONS]
+                                                  commands.gate in each tree
+  nsight-run bench [TREES] [--rounds N] [--time-min N] [OPTIONS]
+                                                  commands.bench in each tree
+  nsight-run wait  JOB_ID [--wait-max SECONDS]
+
+  TREES    nothing (the working tree, plus each --input PATH), --workspace DIR, or
+           --commit REF one or more times
+  OPTIONS  --out DIR, --no-wait, --wait-max SECONDS
+
+`nsight-run VERB --help` lists a verb's flags. The nsight-run skill is the full description: what a
+command sees, the build contract and the summary.
+
+Exit status: the job's exit code once its commands ran; 2 usage; 75 infrastructure failure;
+76 rejected; 78 still in progress; 79 no substrate, broker unreachable, or request refused;
+80 the substrate's cost budget is reached (the job did not run).
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# nsight_jobs sits beside this script; the session config's schema module sits in hooks/ beside
+# it in the agent image, and in agent/hooks/ in a checkout of the repository.
+_HERE = Path(__file__).resolve().parent
+for _dir in (_HERE, _HERE / "hooks", _HERE.parent / "agent" / "hooks"):
+    sys.path.insert(0, str(_dir))
+import nsight_jobs as jobs  # noqa: E402
+import _nsight_session_config as session_config  # noqa: E402
+import nsight_substrate as substrates  # noqa: E402
+from nsight_substrate import OverBudget, Refused, session_name  # noqa: E402
+
+EXIT_IN_PROGRESS = 78
+EXIT_REFUSED = 79
+POLL_S = 60
+# `run` and `wait` return within this, inside the agent's default two-minute Bash timeout.
+WAIT_MAX_S = 100
+# What to do about a job refused over the substrate's cost budget.
+OVER_BUDGET_NEXT = ("The substrate's cost budget is reached: stop and tell the operator. Do not "
+                    "run this again unless the operator raises the budget.")
+# A long wait: one Bash call may run up to BASH_MAX_TIMEOUT_MS, so a wait of LONG_WAIT_S
+# inside it returns before the call is cut off.
+BASH_MAX_TIMEOUT_MS = 600000
+LONG_WAIT_S = 540
+# A pin waits while the broker prepares the image (pull, probe): it asks every PIN_POLL_S,
+# for at most PIN_WAIT_S, inside the agent's two-minute command limit.
+PIN_POLL_S = 5
+PIN_WAIT_S = 90
+# The longest `git rev-parse` of a --commit may take.
+GIT_TIMEOUT_S = 60
+
+
+def git_root():
+    try:
+        out = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                             capture_output=True, check=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        raise Refused("not inside the session's git workspace")
+    return Path(out)
+
+
+def config(root):
+    """The session config, flat ({"substrate.kind": ..., ...})."""
+    try:
+        return session_config.read_config(root)
+    except session_config.ConfigError as e:
+        raise Refused("the session config is unreadable: %s" % e)
+
+
+def substrate(root, verb=None):
+    """The session's pinned kind. `pin` and `describe` take one with --kind instead."""
+    kind = config(root).get("substrate.kind")
+    if not kind:
+        if verb in ("pin", "describe"):
+            raise Refused("no substrate is pinned for this session; pass --kind (one of: %s)"
+                          % ", ".join(substrates.kinds()))
+        raise Refused("no substrate is pinned for this session (substrate.kind in "
+                      ".nsight/session.yaml)")
+    return kind
+
+
+# -- pin ------------------------------------------------------------------------------
+
+def pin_prepared(backend, gpu, kind):
+    """Pin: a broker that prepares the job environment first answers "preparing", and is asked
+    again until it has, for at most PIN_WAIT_S. The broker's answer once pinned, or None while
+    it is still preparing; the wait is said once."""
+    deadline = time.monotonic() + PIN_WAIT_S
+    said = False
+    while True:
+        pinned = backend.pin(gpu)
+        if pinned.get("state") != "preparing":
+            return pinned
+        if time.monotonic() >= deadline:
+            return None
+        if not said:
+            print("nsight-run: the job environment is being prepared for %s (fetched and "
+                  "probed); waiting..." % kind, file=sys.stderr, flush=True)
+            said = True
+        time.sleep(max(0, min(PIN_POLL_S, deadline - time.monotonic())))
+
+
+def environment(root):
+    """The host's record of the session's environment, as mounted read-only in the session:
+    {"reference", "tools"}, or {}."""
+    try:
+        env = json.loads((root / ".nsight" / "environment.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return env if isinstance(env, dict) else {}
+
+
+def check_pin(root):
+    if not (environment(root).get("reference") or config(root).get("environment")):
+        raise Refused("the session has no job environment; the operator sets one on the host: "
+                      "nsight session config %s set environment <image>" % session_name(root))
+
+
+def record_pin(root, kind, gpu, check_only=False):
+    """Write the pinned substrate into .nsight/session.yaml. Returns (recorded, note): after the
+    baseline the substrate is frozen, and the note says how the operator records it. With
+    check_only, write nothing."""
+    try:
+        session_config.update(root, {"substrate.kind": kind, "substrate.gpu": gpu},
+                              check_only=check_only)
+    except session_config.ConfigError as e:
+        return False, ("not recorded (%s); the operator records it on the host: nsight session "
+                       "config %s set substrate %s:%s" % (e, session_name(root), kind, gpu))
+    return True, "recorded in .nsight/session.yaml"
+
+
+# -- jobs -----------------------------------------------------------------------------
+
+def resolve(root, ref):
+    """The full sha of a commit-ish of the session's repository. Refused: a ref that names no
+    commit, or git failing, in git's words."""
+    if ref.startswith("-"):
+        raise Refused("--commit %s names no commit of this repository" % ref)
+    try:
+        proc = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet",
+                               "%s^{commit}" % ref], capture_output=True, text=True,
+                              timeout=GIT_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Refused("--commit %s: git could not run: %s" % (ref, e))
+    if proc.returncode == 1 and not proc.stderr.strip():
+        raise Refused("--commit %s names no commit of this repository" % ref)
+    if proc.returncode != 0:
+        raise Refused("--commit %s: git rev-parse failed (exit %d): %s"
+                      % (ref, proc.returncode, jobs.one_line(proc.stderr.strip())))
+    return proc.stdout.strip()
+
+
+def session_command(root, field):
+    """commands.<field> from .nsight/session.yaml, or None (none set, or "none")."""
+    command = config(root).get("commands.%s" % field)
+    return command if command and command.strip().lower() != "none" else None
+
+
+def whole_number(least, what):
+    """An argparse type: a whole number, at least `least`."""
+    def check(text):
+        try:
+            value = int(text)
+        except ValueError:
+            value = least - 1
+        if value < least:
+            raise argparse.ArgumentTypeError("%s: %r" % (what, text))
+        return value
+    return check
+
+
+positive_minutes = whole_number(1, "a positive whole number of minutes")
+positive_rounds = whole_number(1, "a positive whole number of rounds")
+wait_seconds = whole_number(0, "a whole number of seconds, 0 or more")
+
+
+def clone_path(root, path):
+    """A path flag's value as the broker takes it, relative to the clone `root`: `path` read
+    from the cwd, as the shell reads it."""
+    return os.path.relpath(os.path.abspath(path), root)
+
+
+def job_request(root, a):
+    """The request a job verb sends its broker."""
+    if a.workspace and a.commit:
+        raise Refused("--workspace and --commit name the job's tree two ways; give one")
+    if a.input and (a.workspace or a.commit):
+        raise Refused("--input adds files to the session's working tree; it does not combine "
+                      "with --workspace or --commit")
+    if a.commit:
+        trees = [{"commit": resolve(root, ref)} for ref in a.commit]
+    elif a.workspace:
+        trees = [{"workspace": clone_path(root, a.workspace)}]
+    else:
+        trees = [{}]
+    build = session_command(root, "build")
+    if a.cmd == "build":
+        if not build:
+            raise Refused("the session has no commands.build in .nsight/session.yaml, so there "
+                          "is nothing to build")
+        run = None
+    elif a.cmd == "run":
+        run = {"argv": a.argv}
+    else:
+        command = session_command(root, a.cmd)
+        if not command:
+            raise Refused("the session has no commands.%s in .nsight/session.yaml, so there is "
+                          "nothing for `nsight-run %s` to run; run your own command with "
+                          "nsight-run run" % (a.cmd, a.cmd))
+        run = {"shell": command}
+    rounds = getattr(a, "rounds", 1)
+    request = {"trees": trees, "build": build, "run": run, "rounds": rounds,
+               "out": clone_path(root, a.out)}
+    if a.input:
+        request["inputs"] = [clone_path(root, path) for path in a.input]
+    if getattr(a, "time_min", None) is not None:
+        request["time_min"] = a.time_min
+    return request
+
+
+def describe(a, request):
+    """What a gate or bench job runs, said first."""
+    lines = ["nsight-run %s: the session's commands, exactly as .nsight/session.yaml has them:" % a.cmd]
+    if request["build"]:
+        lines.append("  build:  %s   (commands.build)" % request["build"])
+    lines.append("  %s:  %s   (commands.%s)" % (a.cmd, request["run"]["shell"], a.cmd))
+    print("\n".join(lines), file=sys.stderr)
+
+
+def wait_for(backend, job_id, wait_max):
+    deadline = time.monotonic() + wait_max
+    started = time.time()
+    while True:
+        remaining = deadline - time.monotonic()
+        state, summary, submitted, detail = backend.poll(job_id,
+                                                         max(0, min(POLL_S, remaining)))
+        if state == "finished":
+            return summary
+        if time.monotonic() >= deadline:
+            return None
+        since = submitted or started
+        print("nsight-run: %s %s (%d min)%s" % (job_id, state, (time.time() - since) // 60,
+                                            ": " + detail if detail else ""),
+              file=sys.stderr, flush=True)
+
+
+def next_step(summary):
+    """One sentence: what the agent does next, given how the job ended."""
+    outcome = summary.get("outcome")
+    if outcome == jobs.OK:
+        return None
+    failed = summary.get("failed") or {}
+    if outcome == jobs.CODE_FAILURE:
+        if failed.get("phase") == "build":
+            return ("The build of side %s failed: its build's tail and log say why. Fix it "
+                    "and run the job again." % failed.get("side"))
+        return ("Side %s exited %s in round %s: the run's tail and log say why. Fix it and "
+                "run the job again." % (failed.get("side"), summary.get("exit_code"),
+                                        failed.get("round")))
+    cause = summary.get("cause")
+    if cause == jobs.CAUSE_TIME_LIMIT:
+        return ("The job was stopped at this substrate's time limit, not by your command: "
+                "split the work into shorter jobs, or ask the operator for a longer limit.")
+    if cause == jobs.CAUSE_REJECTED:
+        return "The request was refused before it ran: the reason names what to change."
+    if cause == jobs.CAUSE_NEVER_STARTED:
+        return ("The job never started: it waited as long as this substrate allows for a "
+                "place to run, and the reason says what held it. Report the reason to the "
+                "operator; running it again waits again.")
+    if cause == jobs.CAUSE_STOPPED_AT_LIMIT:
+        return ("Your command ran and was stopped at a limit of this substrate, which the "
+                "reason names: change the job to stay under it (write or print less), or ask "
+                "the operator for a higher limit. Running it again unchanged stops it again.")
+    if cause == jobs.CAUSE_BROKER_STOPPING:
+        return ("The broker stopped under the job (the session stopped or restarted), not "
+                "your command: run it again.")
+    return ("Your command never ran, so this is not its failure: the reason says what failed. "
+            "Running the same job again helps only when the reason says the failure was "
+            "temporary; otherwise report the reason to the operator.")
+
+
+def write_runs(root, summary):
+    """<out>/runs.json: every run of a job with several sides or rounds, in its summary's
+    words."""
+    sides = summary.get("sides") or []
+    runs = [dict(run, side=s["side"]) for s in sides for run in s.get("runs") or []]
+    if len(runs) < 2:
+        return
+    out = summary.get("out")
+    if not out:
+        return
+    path = root / out / "runs.json"
+    try:
+        jobs.check_no_symlink_dirs(root, "%s/runs.json" % out)
+        path.write_text(json.dumps(runs, indent=2, sort_keys=True) + "\n")
+    except (OSError, ValueError):
+        pass
+
+
+def finish(job_id, summary, root):
+    if summary is None:
+        nxt = ("nsight-run wait %s --wait-max %d, as a Bash call with timeout %d"
+               % (job_id, LONG_WAIT_S, BASH_MAX_TIMEOUT_MS))
+        print(json.dumps({"id": job_id, "state": "in_progress", "next": nxt}, indent=2))
+        print("nsight-run: %s is still in progress; continue with: %s" % (job_id, nxt),
+              file=sys.stderr)
+        return EXIT_IN_PROGRESS
+    shown = dict(summary)
+    nxt = next_step(summary)
+    if summary.get("omitted"):
+        nxt = " ".join(filter(None, [
+            nxt, "The results held more than this substrate returns, so the largest files were "
+                 "left out (omitted lists them). Write less per job: profile fewer runs, or "
+                 "export a summary in the job and keep that."]))
+    if nxt:
+        shown["next"] = nxt
+    write_runs(root, summary)
+    print(json.dumps(shown, indent=2, sort_keys=True))
+    code = summary.get("exit_code", jobs.EXIT_INFRA)
+    return code if isinstance(code, int) else jobs.EXIT_INFRA
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="nsight-run", description=__doc__.split("\n\n", 1)[1],
+                                formatter_class=argparse.RawDescriptionHelpFormatter,
+                                usage=argparse.SUPPRESS)
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="VERB")
+    wait_help = "the longest to wait for the job, in seconds (default %d)" % WAIT_MAX_S
+    for name, what in (("build", "build each tree (commands.build)"),
+                       ("run", "run ARGV in each tree"),
+                       ("gate", "run commands.gate in each tree"),
+                       ("bench", "run commands.bench in each tree")):
+        s = sub.add_parser(name, help=what, description=what, prog="nsight-run " + name)
+        s.add_argument("--commit", action="append", default=[], metavar="REF",
+                       help="that commit's clean tree; repeat to run commits side by side")
+        s.add_argument("--workspace", metavar="DIR",
+                       help="a directory of the session, as the job's only tree")
+        s.add_argument("--input", action="append", default=[], metavar="PATH",
+                       help="an ignored file or directory added to the working tree")
+        s.add_argument("--out", default="out", metavar="DIR",
+                       help="where the results come back (default out)")
+        s.add_argument("--no-wait", action="store_true", help="print the job id at once")
+        s.add_argument("--wait-max", type=wait_seconds, default=WAIT_MAX_S, metavar="SECONDS",
+                       help=wait_help)
+        if name in ("run", "gate", "bench"):
+            s.add_argument("--rounds", type=positive_rounds, default=1, metavar="N",
+                           help="run the command N times in each tree (default 1)")
+        if name != "build":  # the verbs that run a command
+            s.add_argument("--time-min", type=positive_minutes, metavar="N",
+                           help="the job's time limit in minutes, within the substrate's")
+        if name == "run":
+            s.add_argument("argv", nargs="+", metavar="ARGV", help="the command, after --")
+    w = sub.add_parser("wait", prog="nsight-run wait", help="wait for a job and print its summary")
+    w.add_argument("id", metavar="JOB_ID")
+    w.add_argument("--wait-max", type=wait_seconds, default=WAIT_MAX_S, metavar="SECONDS",
+                   help=wait_help)
+    kinds = substrates.kinds()
+    pg = sub.add_parser("describe", prog="nsight-run describe", help="what a kind offers, and its pin")
+    pg.add_argument("--kind", choices=kinds, help="the kind to describe (default: the session's)")
+    pn = sub.add_parser("pin", prog="nsight-run pin", help="pin the session's kind and GPU")
+    pn.add_argument("gpu", metavar="GPU")
+    pn.add_argument("--kind", choices=kinds, help="the kind to pin (default: the session's)")
+    a = p.parse_args(argv)
+
+    try:
+        root = git_root()
+        if a.cmd == "describe":
+            backend = substrates.client_for(root, a.kind or substrate(root, "describe"))
+            print(json.dumps(backend.describe(), indent=2, sort_keys=True))
+            return 0
+        if a.cmd == "pin":
+            kind = a.kind or substrate(root, "pin")
+            gpu = a.gpu.lower()
+            check_pin(root)
+            # A substrate session.yaml will not take is pinned nowhere, the broker included.
+            recordable, note = record_pin(root, kind, gpu, check_only=True)
+            if not recordable:
+                raise Refused(note)
+            pinned = pin_prepared(substrates.client_for(root, kind), gpu, kind)
+            if pinned is None:
+                print("nsight-run: the job environment is still being prepared for %s; run the "
+                      "same command again (nsight-run pin --kind %s %s) to keep waiting"
+                      % (kind, kind, gpu), file=sys.stderr)
+                return EXIT_IN_PROGRESS
+            recorded, pinned["pin"] = record_pin(root, kind, gpu)
+            print(json.dumps(pinned, sort_keys=True))
+            return 0 if recorded else EXIT_REFUSED
+        backend = substrates.client_for(root, substrate(root))
+        if a.cmd == "wait":
+            return finish(a.id, wait_for(backend, a.id, a.wait_max), root)
+        request = job_request(root, a)
+        if a.cmd in ("gate", "bench"):
+            describe(a, request)
+        job_id = backend.submit(request)
+        if a.no_wait:
+            print(json.dumps({"id": job_id}))
+            return 0
+        print("nsight-run: submitted %s" % job_id, file=sys.stderr, flush=True)
+        return finish(job_id, wait_for(backend, job_id, a.wait_max), root)
+    except OverBudget as e:
+        print("nsight-run: %s\n%s" % (e, OVER_BUDGET_NEXT), file=sys.stderr)
+        return jobs.EXIT_OVER_BUDGET
+    except Refused as e:
+        print("nsight-run: %s" % e, file=sys.stderr)
+        return EXIT_REFUSED
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

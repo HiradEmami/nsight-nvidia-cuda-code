@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run a session's notify broker alongside its pod.
+
+Usage:
+  nsight-notify-session start  NAME CLONE   start the broker if operator email is configured
+  nsight-notify-session stop   NAME         stop the broker
+  nsight-notify-session remove NAME         stop the broker and delete its state
+  nsight-notify-session status NAME         print running / stopped / not-configured
+
+Operator email is configured when $NSIGHT_HOME/credentials/notify/notify.json holds a usable
+configuration (`nsight configure notify`); without one every command is a no-op. A session's broker
+state (pid, log, sent count, audit log) lives in $NSIGHT_HOME/notify/sessions/NAME.
+nsightbrokers.lifecycle.SessionHelper does the rest.
+"""
+import os
+import sys
+from pathlib import Path
+
+import nsight_hostrec
+from nsight_notify import config
+from nsightbrokers.lifecycle import SessionHelper
+
+HERE = Path(__file__).resolve().parent
+NSIGHT_HOME = nsight_hostrec.nsight_home()
+
+
+def configured():
+    try:
+        return None if config.load(NSIGHT_HOME) is not None else ("not-configured", None)
+    except config.NotifyConfigError as e:
+        return "not-configured", str(e)
+
+
+HELPER = SessionHelper("notify", "notify", "operator email",
+                       sessions=NSIGHT_HOME / "notify" / "sessions", broker=HERE / "nsight-notify-broker",
+                       configured=configured, start_wait_s=10, stop_wait_s=10)
+
+if __name__ == "__main__":
+    sys.exit(HELPER.main(sys.argv[1:], __doc__))

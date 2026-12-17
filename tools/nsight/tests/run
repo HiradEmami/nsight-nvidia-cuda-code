@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# tests/run [-j N] [SUITE]...: the unit tests: the core's (tests/) and each integration's
+# (integrations/<name>/tests/). A SUITE is a directory of test_*.py (any other argument is an
+# error, exit 2, naming it); none given, all of them.
+# Each module runs in its own process (unittest discover -s SUITE -p MODULE), N at a time
+# (default: the CPU count, at most 8), the larger files first. Every module runs even after one
+# fails. Prints a line per module as it ends, then the full output of each that failed, and
+# exits 1 naming each suite that failed and its failed modules. The modules run without the
+# variables whose names look like a secret's (*KEY*, *SECRET*, *TOKEN*, *PASSWORD*, *CREDENTIAL*).
+# Run it in the development environment (pyproject.toml): `uv run tests/run`. One module, from
+# the repository root: `PYTHONPATH=libexec uv run python -m unittest discover -s SUITE -p MODULE.py`.
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# The core's modules, as nsight gives them to the host scripts the tests run.
+export PYTHONPATH="$PWD/libexec${PYTHONPATH:+:$PYTHONPATH}"
+if ! python3 -c 'import pydantic' 2>/dev/null; then
+    echo "tests/run: python3 has no pydantic: run it as \`uv run tests/run\`" >&2
+    exit 2
+fi
+jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+[ "$jobs" -le 8 ] || jobs=8
+while getopts j: opt; do
+    case $opt in
+        j) jobs=$OPTARG ;;
+        *) echo "usage: tests/run [-j N] [SUITE]..." >&2; exit 2 ;;
+    esac
+done
+shift $((OPTIND - 1))
+case $jobs in ''|*[!0-9]*|0) echo "tests/run: -j takes a positive count" >&2; exit 2 ;; esac
+[ $# -gt 0 ] || set -- tests integrations/*/tests
+
+out=$(mktemp -d "${TMPDIR:-/tmp}/nsight-tests.XXXXXX") || exit 2
+trap 'rm -rf "$out"' EXIT
+suites=()
+for suite in "$@"; do
+    if [ ! -d "$suite" ]; then
+        echo "tests/run: no such suite: $suite (a SUITE is a directory of test_*.py)" >&2
+        exit 2
+    fi
+    if ! compgen -G "${suite%/}/test_*.py" > /dev/null; then
+        echo "tests/run: no test_*.py in suite: $suite" >&2
+        exit 2
+    fi
+    suites+=("${suite%/}")
+done
+for suite in "${suites[@]}"; do
+    for f in "$suite"/test_*.py; do
+        [ -f "$f" ] && printf '%s %s\n' "$(wc -c < "$f" | tr -d ' ')" "$f"
+    done
+done | sort -rn | cut -d' ' -f2- > "$out/modules"
+
+# One module: its output to $out/<path with / as %>.log, its exit status to .rc. unittest exits
+# 5 for a module with no tests: that is a pass, as it is inside a whole-suite discover.
+run_one() {
+    local f="$1" log="$2/${1//\//%}" start=$SECONDS rc=0
+    python3 -m unittest discover -s "$(dirname "$f")" -p "$(basename "$f")" > "$log.log" 2>&1 \
+        || rc=$?
+    [ "$rc" -ne 5 ] || rc=0
+    echo "$rc" > "$log.rc"
+    local ran; ran=$(grep -Eo '^Ran [0-9]+ tests?' "$log.log" | tail -1)
+    printf '%-4s %s  (%s, %ss)\n' "$([ "$rc" -eq 0 ] && echo ok || echo FAIL)" "$f" \
+        "${ran#Ran }" "$((SECONDS - start))"
+}
+export -f run_one
+
+# The tests use fakes and need no real credential: none reaches them, so a test that prints its
+# environment (a failure message, a fake's record) prints no secret.
+for v in $(compgen -e); do
+    case $v in *KEY*|*SECRET*|*TOKEN*|*PASSWORD*|*CREDENTIAL*) unset "$v" ;; esac
+done
+
+start=$SECONDS
+xargs -P "$jobs" -I{} bash -c 'run_one "$1" "$2"' _ {} "$out" < "$out/modules"
+
+failed=() count=0 bad=0
+for suite in "${suites[@]}"; do
+    names=()
+    for f in "$suite"/test_*.py; do
+        [ -f "$f" ] || continue
+        count=$((count + 1))
+        log="$out/${f//\//%}"
+        if [ "$(cat "$log.rc" 2>/dev/null)" != 0 ]; then
+            bad=$((bad + 1))
+            names+=("$(basename "$f" .py)")
+            echo
+            echo "== FAIL $f"
+            cat "$log.log" 2>/dev/null || echo "(no output: it did not run)"
+        fi
+    done
+    [ "${#names[@]}" -eq 0 ] || failed+=("$suite (${names[*]})")
+done
+echo
+echo "tests/run: $count modules, $bad failed, ${#suites[@]} suites, $((SECONDS - start))s with -j $jobs"
+[ "${#failed[@]}" -eq 0 ] || { echo "tests/run: failed: ${failed[*]}" >&2; exit 1; }
