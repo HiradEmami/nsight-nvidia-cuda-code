@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""PreToolUse hook (Bash, Edit, Write, MultiEdit, NotebookEdit, and Codex's apply_patch) —
+nsight-session-config is the only writer of .nsight/session.yaml, and the operator's host the only
+writer of .nsight/environment.json and .nsight/host.json.
+
+Refuses an Edit/Write/MultiEdit/NotebookEdit whose target is one of these files under .nsight/,
+an apply_patch that adds, updates, deletes or moves to one, and a Bash command that plainly
+writes one: a redirection or tee into it, sed -i or perl -i
+on it, cp, mv, install, ln or rsync onto it, rm, truncate or chmod of it, or a Python open()
+of it for writing. Anything that only reads it passes, `2>/dev/null` and all.
+`nsight-session-config --operator` is the operator's host-side write and is refused in the
+session.
+
+A guard-rail, not a boundary: the ledger records the config hash at every write through the
+tool, and nsight-frontier reports CONFIG DRIFT when the file differs from it.
+
+Registered in settings.json and the Codex config. Fail-open: an unreadable payload prints nothing and the call runs.
+"""
+import re
+
+from _nsight_hookio import deny, hook_payload
+
+# Each protected file under .nsight/ (a regex) and the reason a write to it is refused.
+_FILES = [
+    (r'session\.yaml',
+     '.nsight/session.yaml is written only by nsight-session-config (set, add, unset); it validates '
+     'the change and records it in the ledger. Read it with `cat` or `nsight-session-config '
+     'show|get`. Notes and findings go in .nsight/context/. A frozen field is the operator\'s to '
+     'change.'),
+    (r'environment\.json',
+     '.nsight/environment.json is the host\'s record of the job environment\'s image; the operator '
+     'changes it on the host (`nsight session config <name> set environment <image>`).'),
+    (r'host\.json',
+     '.nsight/host.json is the session\'s metadata (its mounts, its integrations), written by the '
+     'operator\'s host at each launch. A fact in it that looks wrong goes to the operator.'),
+]
+# The file lines of an apply_patch: Add / Update / Delete File, and Move to.
+_PATCH_FILE = re.compile(r'^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$', re.M)
+_Q = r'["\']?'           # an optional quote around the path
+_END = r'["\']?(?=$|[\s;&|)])'
+
+
+def _writes(path):
+    """Patterns for a command that writes `path` (a regex), and nothing that only reads it."""
+    p = _Q + path + _END
+    return [re.compile(r'>>?\s*' + p),                                        # > file, >> file
+            re.compile(r'\btee\b(?:\s+-\S+)*(?:\s+\S+)*?\s+' + p),              # tee [-a] file
+            re.compile(r'\b(?:sed|perl)\b[^|;&]*\s-[a-zA-Z]*i[^|;&]*\s' + p),    # sed -i … file
+            re.compile(r'\b(?:cp|mv|install|ln|rsync)\b[^|;&]*\s' + p + r'\s*(?:$|[;&|)])'),
+            re.compile(r'\b(?:rm|truncate|chmod|shred)\b[^|;&]*\s' + p),
+            re.compile(r'open\([^)]*' + path + r'[^)]*,\s*["\'][wax+]')]           # open(f, 'w')
+
+
+# Per protected file: its reason, the pattern of a target path naming it, and the patterns of
+# a command writing it.
+_GUARDS = [(reason, re.compile(r'(^|/)\.nsight/' + name + '$'), _writes(r'(?:\S*/)?\.nsight/' + name))
+           for name, reason in _FILES]
+_OPERATOR = re.compile(r'(^|[\s;&|(`/])nsight-session-config\b[^;&|]*\s--operator\b')
+
+
+def _target_refusal(target):
+    return next((reason for reason, path, _ in _GUARDS if path.search(target)), None)
+
+
+def refusal(tool, tool_input):
+    if tool in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit'):
+        return _target_refusal(str(tool_input.get('file_path') or
+                                   tool_input.get('notebook_path') or ''))
+    if tool == 'apply_patch':
+        patch = tool_input.get('command')
+        targets = _PATCH_FILE.findall(patch) if isinstance(patch, str) else []
+        return next((r for r in map(_target_refusal, (t.strip() for t in targets)) if r), None)
+    if tool != 'Bash':
+        return None
+    command = tool_input.get('command')
+    if not isinstance(command, str):
+        return None
+    if _OPERATOR.search(command):
+        return ('nsight-session-config --operator is the operator\'s write from the host; ask the '
+                'operator for the change.')
+    return next((reason for reason, _, writes in _GUARDS
+                 if any(p.search(command) for p in writes)), None)
+
+
+def main():
+    payload = hook_payload()
+    try:
+        reason = refusal(payload['tool_name'], payload.get('tool_input') or {})
+    except Exception:
+        return
+    if reason:
+        deny(f'Refused: {reason}')
+
+
+if __name__ == '__main__':
+    main()

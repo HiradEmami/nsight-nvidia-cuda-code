@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""`status`: whether this machine can run local jobs, for `nsight configure`. Prints one JSON object. What it
+reports is read from the machine on every call (nsight_local.hostcheck: a Linux host, a GPU and its
+driver, rootless podman, the container toolkit, a CDI spec for the running driver, the driver's
+GPU counter setting). It runs no job; `nsight configure local` does.
+"""
+import json
+import os
+from pathlib import Path
+
+import nsight_hostrec
+from nsight_local import hostcheck
+
+FIX = "nsight configure local"
+
+
+def answer(nsight_home, nvidia_smi="nvidia-smi", cdi_specs=hostcheck.CDI_SPECS, system=None,
+           podman="podman", nvidia_ctk="nvidia-ctk", params=hostcheck.NVIDIA_PARAMS,
+           unit_dirs=hostcheck.UNIT_DIRS):
+    def say(state, summary, next=""):
+        return {"state": state, "summary": summary, "next": next}
+
+    checks = hostcheck.host_checks(nvidia_smi, podman, nvidia_ctk, cdi_specs, params,
+                                   unit_dirs, system)
+    last = checks[-1]
+    if last.state == "unavailable":
+        return say("unavailable", last.summary)
+    if last.state in ("unset", "fail"):
+        return say("unset" if last.state == "unset" else "broken", last.summary, FIX)
+    summary = checks[0].summary.split(", ", 1)[-1]  # the GPUs, without the driver
+    if any(c.name == "GPU counters" and c.state == "warn" for c in checks):
+        summary += "; no GPU counters for ncu (%s)" % FIX
+    return say("ok", summary)
+
+
+if __name__ == "__main__":
+    cdi = os.environ.get("NSIGHT_LOCAL_CDI_SPECS")
+    home = nsight_hostrec.nsight_home()
+    print(json.dumps(answer(home, os.environ.get("NSIGHT_LOCAL_NVIDIA_SMI", "nvidia-smi"),
+                            tuple(cdi.split(":")) if cdi else hostcheck.CDI_SPECS)))

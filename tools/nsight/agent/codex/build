@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Build Codex's view of the Nsight AI Agent roles from the shared definitions (stdlib only).
+
+    build <subagents dir> <CLAUDE.md> <tools.md> <CODEX_HOME>
+
+Writes into CODEX_HOME:
+  agents/<role>.toml       each role but the orchestrator, as a Codex custom agent: the
+                           definition's name, description and body (its instructions)
+  orchestrator.config.toml the orchestrator's body as a profile, for the main thread
+  nsight-review.config.toml   nsight-review's body as a profile, for `nsight session review`
+  AGENTS.md                CLAUDE.md, then tools.md (Codex's names for its tools), read by
+                           every agent
+
+A definition's Claude `model` sets the reasoning effort: opus and sonnet high, haiku low.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+EFFORT = {'opus': 'high', 'sonnet': 'high', 'haiku': 'low'}
+PROFILES = ('orchestrator', 'nsight-review')
+MAIN_ONLY = ('orchestrator',)
+
+
+def parse(path):
+    """(frontmatter fields, body) of a role definition."""
+    text = path.read_text()
+    match = re.match(r'\A---\n(.*?)\n---\n', text, re.S)
+    if not match:
+        raise SystemExit(f'build: {path} has no frontmatter')
+    fields = dict(re.findall(r'^([A-Za-z]\w*):[ \t]*(.*)$', match[1], re.M))
+    return fields, text[match.end():].strip() + '\n'
+
+
+def toml_string(value):
+    """A TOML basic string: JSON's escapes are TOML's."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def settings(fields, body, agent):
+    lines = []
+    if agent:
+        lines += [f'name = {toml_string(fields["name"])}',
+                  f'description = {toml_string(fields["description"])}']
+    effort = EFFORT.get(fields.get('model', ''))
+    if effort:
+        lines.append(f'model_reasoning_effort = {toml_string(effort)}')
+    lines.append(f'developer_instructions = {toml_string(body)}')
+    return '\n'.join(lines) + '\n'
+
+
+def main(subagents, policy, tools, home):
+    subagents, home = Path(subagents), Path(home)
+    (home / 'agents').mkdir(parents=True, exist_ok=True)
+    for path in sorted(subagents.glob('*.md')):
+        fields, body = parse(path)
+        role = fields.get('name') or path.stem
+        if role != path.stem:
+            raise SystemExit(f'build: {path} names itself {role}')
+        if role not in MAIN_ONLY:
+            (home / 'agents' / f'{role}.toml').write_text(settings(fields, body, agent=True))
+        if role in PROFILES:
+            (home / f'{role}.config.toml').write_text(settings(fields, body, agent=False))
+    (home / 'AGENTS.md').write_text(Path(policy).read_text().rstrip('\n') + '\n'
+                                    + Path(tools).read_text())
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 5:
+        raise SystemExit(__doc__)
+    main(*sys.argv[1:])

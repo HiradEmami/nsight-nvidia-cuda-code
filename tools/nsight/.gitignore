@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Editor artifacts
+.DS_Store
+*.swp
+*~
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Build artifacts
+*.tar
+*.tar.gz
+*.deb
+
+# Scratch design notes — working space, not committed to the repo; docs/guide/ is the user guide
+docs/*
+!docs/guide/
+.venv/

@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+SessionStart and SubagentStart hook — hands the orchestrator and every role the session's
+own facts at start: .nsight/session.yaml (substrate, commands, constraints, environment),
+the environment image (.nsight/environment.json) with what a job gets on the pinned
+substrate (the environment, its tools, the time limit and the build cache), and
+the integrations the operator set up on this host (.nsight/host.json). A role then starts
+with them in context instead of reading the files, and reads a file again only after a
+change it knows of.
+
+Fail-open: a missing file is named as missing, an unreadable one injects nothing for it,
+and the role's start is never blocked.
+"""
+from _nsight_hookio import emit_context, hook_payload
+from _nsight_fold import git_root
+from _nsight_session_block import config_block
+
+
+def main():
+    payload = hook_payload()
+    names = ['session.yaml', 'environment.json', 'host.json']
+    emit_context(payload, 'SubagentStart', [config_block(git_root(), names)])
+
+
+if __name__ == '__main__':
+    main()

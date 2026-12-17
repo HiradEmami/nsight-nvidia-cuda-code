@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Host-side broker for local GPU jobs, one per session; the code is nsight_local/broker.py."""
+import sys
+
+from nsight_local.broker import main
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

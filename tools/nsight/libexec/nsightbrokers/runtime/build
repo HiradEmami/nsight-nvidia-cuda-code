@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# The build phase: commands.build in each tree spec/build_keys names (one key per line), at
+# /nsight/builds/<key>. Each build's log, exit code and seconds go to
+# <record>/build/<key>/{log,rc,seconds}, the log cut to its tail of spec/log_bytes
+# (common.sh: trim_log); a failed build does not stop the others. Exits 0 once
+# every build is recorded, whatever their outcome.
+set -u
+. "$(dirname "$0")/common.sh"
+setup_env
+command=$(field build)
+mkdir -p "$RECORD" || exit 92
+if command -v ccache >/dev/null 2>&1; then ccache -z >/dev/null 2>&1 || true; fi
+while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    d=$RECORD/build/$key
+    mkdir -p "$d" || exit 92
+    started=$(now)
+    (cd "$BUILDS/$key" && bash -c "$command") > "$d/log" 2>&1 < /dev/null
+    echo $? > "$d/rc"
+    trim_log "$d/log"
+    since "$started" > "$d/seconds"
+done < "$SPEC/build_keys"
+save_ccache_stats build
+exit 0

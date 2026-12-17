@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Removes a session: its pods, brokers, clone, host metadata and conversation history.
+# Runs as the operator.
+# Usage: nsight-session-rm <name> [--yes] [--force]
+#   --yes    skip the uncommitted-changes prompt (for non-interactive/bulk callers
+#            that have already confirmed with the operator)
+#   --force  remove a running session: its pod is stopped first
+set -euo pipefail
+
+SESSIONS="${NSIGHT_SESSIONS:-$HOME/.nsight-sessions}"
+NSIGHT_HOME="${NSIGHT_HOME:-$HOME/.nsight}"
+
+NAME="${1:?Usage: nsight-session-rm <name> [--yes] [--force]}"
+shift
+ASSUME_YES=false FORCE=false
+for arg in "$@"; do
+    case "$arg" in
+        --yes)   ASSUME_YES=true ;;
+        --force) FORCE=true ;;
+        *) echo "nsight-session-rm: unknown option '$arg'" >&2; exit 2 ;;
+    esac
+done
+
+HOSTREC() { "$(dirname "$0")/nsight-hostrec" "$@"; }
+HOSTREC check-name "$NAME" || exit 1
+
+DEST="$SESSIONS/$NAME"
+
+# A session whose clone is gone can still have a pod and launch files: it is removed too.
+if [ ! -d "$DEST" ] && [ ! -d "$NSIGHT_HOME/sessions/$NAME" ]; then
+    echo "nsight-session-rm: session '$NAME' not found" >&2
+    exit 1
+fi
+
+POD_NAME="nsight-${NAME}"
+running=false
+podman ps -q --filter "name=^${POD_NAME}-agent\$" 2>/dev/null | grep -q . && running=true
+if $running && ! $FORCE; then
+    echo "nsight-session-rm: session '$NAME' is running; detach and let it finish, or pass --force to stop and remove it" >&2
+    exit 1
+fi
+
+# Nothing is stopped or deleted until the operator has confirmed. A running agent could
+# rewrite the clone's config while git reads it, so a running session is not inspected; one
+# that cannot be checked counts as dirty.
+if ! $ASSUME_YES; then
+    reason=""
+    if $running; then
+        reason="is running: its uncommitted changes are not checked while its agent can write the clone"
+    else
+        case "$(HOSTREC changes "$NAME" 2>/dev/null || echo unchecked)" in
+            dirty)     reason="has uncommitted changes" ;;
+            unchecked) reason="could not be checked for uncommitted changes" ;;
+        esac   # none: a clone that never completed, nothing uncommitted to lose
+    fi
+    if [ -n "$reason" ]; then
+        echo "WARNING: session '$NAME' $reason."
+        printf "Remove anyway? [y/N] " >&2
+        read -r ans || ans=""
+        [ "$ans" = "y" ] || { echo "Aborted." >&2; exit 1; }
+    fi
+fi
+
+# Work integrations report as still going (`live_work` of their session views): removing the
+# session does not stop it, so it is named at the end. The clone is the agent's: nothing is
+# read through a symlink (nsight_sessionview), and control characters never reach the terminal.
+# NUL-separated lines.
+LIVE_WORK=()
+while IFS= read -r -d '' entry; do
+    LIVE_WORK+=("$entry")
+done < <(python3 - "$DEST" "$(dirname "$0")" <<'PY' 2>/dev/null || true
+import sys
+sys.path.insert(0, sys.argv[2])
+import nsight_sessionview
+found = nsight_sessionview.discover(sys.argv[2])
+for line in nsight_sessionview.live_work(found, sys.argv[1]):
+    sys.stdout.write(line + "\0")
+PY
+)
+
+# The session's pod, and a review pod an interrupted `nsight session review` left behind.
+for pod in "$POD_NAME" "${POD_NAME}-review"; do
+    podman pod stop "$pod" >/dev/null 2>&1 || true
+    podman pod rm   "$pod" >/dev/null 2>&1 || true
+done
+"$(dirname "$0")/nsight-session-helpers" stop "$NAME"
+"$(dirname "$0")/nsight-socket-forward" stop "$NAME" || true
+
+# What the last launch wrote for the proxies goes first: a clone that cannot be deleted below
+# must not keep it.
+rm -f "$NSIGHT_HOME/sessions/$NAME/provider.env" "$NSIGHT_HOME/sessions/$NAME/routes.json" \
+      "$NSIGHT_HOME/sessions/$NAME/routes.review.json" \
+      "$NSIGHT_HOME/sessions/$NAME/allowlist.derived"
+
+# A job container (the local substrate's) that ran as a non-root user leaves
+# files owned by one of the operator's subordinate uids, which the operator cannot delete
+# directly; inside podman's user namespace they are the operator's.
+if ! rm -rf "$DEST" 2>/dev/null; then  # nsight-lint: ok rm -rf removes a symlink, never follows it
+    podman unshare rm -rf "$DEST" 2>/dev/null || true  # nsight-lint: ok as above
+fi
+if [ -e "$DEST" ]; then
+    echo "nsight-session-rm: could not remove all of '$DEST'; directories another user owns:" >&2
+    find "$DEST" -type d ! -user "$(id -u)" -exec ls -ldn {} + 2>/dev/null | head -5 | cat -v >&2  # nsight-lint: ok find lists without following links; cat -v shows control characters escaped
+    exit 1
+fi
+"$(dirname "$0")/nsight-session-helpers" remove "$NAME"
+rm -rf "$NSIGHT_HOME/sessions/$NAME"
+
+# Claude Code conversation history.
+PROJECT_DIR=$(HOSTREC projects-dir "$NAME")
+if [ -d "$PROJECT_DIR" ]; then
+    rm -rf "$PROJECT_DIR"
+fi
+
+echo "Removed session '$NAME'."
+for line in ${LIVE_WORK[@]+"${LIVE_WORK[@]}"}; do
+    echo "  ${line}"
+done

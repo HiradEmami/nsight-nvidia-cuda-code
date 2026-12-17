@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# The end of a job on a substrate that hands the results back as one file:
+# `bash runtime/finish <name> <result> <rc>` moves the results (NSIGHT_RT_OUT, /nsight/out) to <name>
+# in a staging directory beside them (res/) and packs that as a gzip tar at <result>, whose
+# members are named <name>/...; then it exits with <rc>, the status of the phase's run, or with
+# 94 when the results cannot be packed.
+set -u
+OUT=${NSIGHT_RT_OUT:-/nsight/out}
+RES=$(dirname "$OUT")/res
+name=$1
+result=$2
+rc=$3
+mkdir -p "$RES/$(dirname "$name")" && mv "$OUT" "$RES/$name" \
+    && tar -czf "$result" -C "$RES" "$name" || exit 94
+exit "$rc"

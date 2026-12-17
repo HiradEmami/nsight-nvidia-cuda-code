@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""SubagentStart hook — record that a role was dispatched to drain its obligation.
+
+Fires when a subagent is spawned. Appends one `dispatch` event naming the role
+(`of`) in its outcome and the spawned subagent as its `agent_id`. The fold reads it (apply_dispatch) to
+flip the matching open obligation from 'pending' to 'running' and stamp who owns it —
+so the frontier distinguishes "owed, no worker" from "a worker is on it, wait."
+
+This is the liveness half of the obligation lifecycle. Its Stop-hook counterpart
+(run_hook) closes the obligation on a foldable outcome, or — when the outcome is
+unparseable — the fold resets 'running' back to 'pending'. A worker that ends without a
+Stop is recorded by the task-notification hook: an API error or the process exiting while
+it ran is a `requeue` (back to 'pending'), and the operator stopping it is a `killed`. A
+finished worker that Claude Code resumes fires SubagentStart again; the fold ignores that
+dispatch.
+
+It records the commit HEAD is on, which the role's Stop compares against (only apply moves
+HEAD), and tells the role its number, the index of its first dispatch event, and so its
+artifact directory, .nsight/artifacts/<NNNN>-<role>/: a SubagentStart hook's stdout reaches the
+subagent as additionalContext. The role writes the files it cites there, under names of its
+own; at its Stop they are frozen, never renamed. A resumed worker keeps its first number.
+Fail-open: any bad input / missing agent_type appends nothing and never blocks the spawn.
+"""
+from _nsight_hookio import emit_context, hook_payload, payload_role
+from _nsight_fold import git_root, read_events, ROLE_OBLIGATION
+from _nsight_knowledge import framed
+from _nsight_hooklib import append_event, git_output, new_event, role_dir, role_index
+
+
+def main():
+    payload = hook_payload()
+    role = payload_role(payload)
+    # Only the subagent-drained roles have an obligation to flip to running.
+    if role not in ROLE_OBLIGATION:
+        return
+
+    # The spawned subagent's id, for the 'who owns this obligation' stamp. Without one the
+    # dispatch still flips the obligation to running.
+    agent_id = payload.get('agent_id')
+    agent_id = agent_id if isinstance(agent_id, str) and agent_id else None
+    root = git_root()
+    # The commit the role starts on: its Stop checks that only apply moves HEAD.
+    head = (git_output(root, 'rev-parse', 'HEAD') or '').strip() or None
+    event = new_event({'of': role, **({'head': head} if head else {})},
+                      [f'    dispatched {role}' + (f' (agent {agent_id})' if agent_id else '')],
+                      role='dispatch', agent_id=agent_id)
+    try:
+        events = read_events(root)
+        append_event(root, event)
+    except Exception:
+        return  # fail-open: never block a spawn on a logging hiccup
+    index = role_index(events, agent_id)
+    directory = role_dir(len(events) if index is None else index, role)
+    try:
+        (root / directory).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    emit_context(payload, 'SubagentStart', [framed(
+        'artifacts', 'where this dispatch keeps the files it produces',
+        f'Your artifact directory is {directory}/. Write every artifact you cite there -- '
+        'profiles, exports, binaries, logs, scripts -- under names you choose, and list and '
+        'cite them by those paths: nothing renames them. When you stop, everything in it is '
+        'made read-only.')])
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""`status`: whether Modal is set up, for `nsight configure`. Prints one JSON object. It reads the saved
+token and looks for `modal` in the integration's own Python environment; it does not ask Modal.
+"""
+import json
+import os
+from pathlib import Path
+
+import nsight_hostrec
+from nsight_modal import HOSTENV, credential
+from nsightbrokers.lifecycle import venv_status
+
+
+def answer(nsight_home):
+    return venv_status(nsight_home, credential=credential, error=credential.ModalConfigError,
+                       hostenv=HOSTENV, secret="token",
+                       ok=lambda cred: "token saved (%s...)" % cred["token_id"][:6])
+
+
+if __name__ == "__main__":
+    print(json.dumps(answer(nsight_hostrec.nsight_home())))

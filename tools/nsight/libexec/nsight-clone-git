@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Usage: nsight-clone-git CLONE GIT-ARGS...
+
+Runs `git GIT-ARGS` on the agent's clone CLONE (a session under ~/.nsight-sessions), from the
+host, so that nothing the clone names runs: no hooks, fsmonitor, filters, diff or merge
+drivers, pagers, signature programs, nor the operator's GIT_* environment or system and
+global config. The rules are nsight_clonegit.git_cmd/git_env, shared with the brokers' listings.
+
+As `git fetch --upload-pack="nsight-clone-git CLONE upload-pack" CLONE/.git ...` it is the
+clone side of a fetch from the clone (run with --strict: CLONE/.git itself, never a .git
+inside it). Exits 128 when CLONE/.git is not a directory, its config does not parse, or
+git is older than 2.32. git >= 2.32 is required, >= 2.44 recommended: a clone posing as a
+partial clone would make git lazily fetch from a remote the agent chose; on 2.44+
+GIT_NO_LAZY_FETCH stops that, on 2.32-2.43 only GIT_ALLOW_PROTOCOL=_ (no usable transport)
+does.
+
+Every command but upload-pack runs under a time limit (NSIGHT_CLONE_GIT_TIMEOUT seconds,
+default 60): a FIFO the agent puts where git reads (info/exclude, mailmap.file) would
+otherwise hang it. Past the limit its process group is killed and it exits 124.
+"""
+import os
+import signal
+import subprocess
+import sys
+
+import nsight_clonegit
+
+
+class Stopped(Exception):
+    """The wrapper got SIGTERM or SIGHUP: git (in its own session) is killed too."""
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.stderr.write(__doc__)
+        return 2
+    clone = sys.argv[1]
+    try:
+        env = nsight_clonegit.git_env(clone)
+    except (ValueError, OSError, subprocess.SubprocessError) as e:
+        print("nsight-clone-git: %s" % e, file=sys.stderr)
+        return 128
+    args = sys.argv[2:]
+    if args[:1] == ["upload-pack"]:
+        # The fetch waits on it as long as the transfer takes; never a .git inside .git.
+        try:
+            argv = nsight_clonegit.git_cmd(clone, "upload-pack", "--strict", *args[1:])
+            os.execve(argv[0], argv, env)  # the very git the version gate checked
+        except OSError as e:
+            print("nsight-clone-git: cannot run git: %s" % (e.strerror or e), file=sys.stderr)
+            return 128
+    try:
+        limit = float(os.environ.get("NSIGHT_CLONE_GIT_TIMEOUT") or nsight_clonegit.GIT_TIMEOUT_S)
+    except ValueError:
+        limit = nsight_clonegit.GIT_TIMEOUT_S
+
+    def stop(signum, _frame):
+        raise Stopped(signum)
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, stop)
+    try:
+        proc = subprocess.Popen(nsight_clonegit.git_cmd(clone, *args), env=env, start_new_session=True)
+    except OSError as e:
+        print("nsight-clone-git: cannot run git: %s" % (e.strerror or e), file=sys.stderr)
+        return 128
+    try:
+        rc = proc.wait(timeout=limit)
+        return rc if rc >= 0 else 128 - rc
+    except subprocess.TimeoutExpired:
+        print("nsight-clone-git: git %s did not finish within %g s in %s"
+              % (args[0], limit, clone), file=sys.stderr)
+        return_code = 124
+    except KeyboardInterrupt:
+        return_code = 130
+    except Stopped as e:
+        return_code = 128 + e.args[0]
+    except BaseException:
+        return_code = 1
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    proc.wait()
+    return return_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

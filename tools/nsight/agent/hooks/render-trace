@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Render the human-readable workflow trace from the session event log.
+
+The per-pass record — subagent outcomes, adversary verdicts — is a DERIVED VIEW of the
+append-only event log, not a stored file. This prints that view to stdout for
+operator-facing consumers (nsight-review).
+
+Usage: render-trace   (reads .nsight/events.jsonl at the repository's root)
+Prints nothing (exit 0) if the log is absent, so it drops into a `cat`-style step.
+"""
+import sys
+
+from _nsight_fold import read_events, render_trace
+
+
+def main():
+    # The session's log, from its root: the caller may have cd'd below it.
+    events = read_events()
+    if not events:
+        return
+    sys.stdout.write(render_trace(events))
+
+
+if __name__ == '__main__':
+    main()

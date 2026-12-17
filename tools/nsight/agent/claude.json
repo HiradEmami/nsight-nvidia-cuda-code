@@ -1,0 +1,13 @@
+{
+  "projects": {},
+  "migrationVersion": 13,
+  "opusProMigrationComplete": true,
+  "sonnet1m45MigrationComplete": true,
+  "seenNotifications": {},
+  "hasCompletedOnboarding": true,
+  "customApiKeyResponses": {
+    "approved": [],
+    "rejected": []
+  },
+  "mcpServers": {}
+}

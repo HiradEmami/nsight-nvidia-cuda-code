@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""PermissionRequest hook — refuse, at once, a permission prompt a subagent raises.
+
+The roles run with permissionMode bypassPermissions, so the only prompts that still reach
+a person are Claude Code's built-in safety checks (e.g. "Dangerous rm operation on
+possibly-empty variable path"). The main agent's prompt of that kind auto-denies after two
+minutes; a background subagent's (every loop role and nsight-review is `background: true`) has
+no timer and waits for a person forever, stalling the whole unattended session.
+
+This hook answers such a prompt immediately with a deny and a message the role can act on,
+turning an indefinite stall into a tool error. It fires only for subagents (the payload
+carries `agent_id`); the main agent keeps its own prompt and countdown. It sees only calls
+the safety checks already flagged — it never touches a call that would have run.
+
+Fail-open: bad input, or a payload with no agent_id, prints nothing and the normal prompt
+shows.
+"""
+import json
+
+from _nsight_hookio import hook_payload
+
+MESSAGE = (
+    "Refused: this action needs an operator's approval and none is attending, so it was "
+    "not run. If it is `rm -rf` on a path built from shell variables, rewrite it with a "
+    "literal absolute path. Otherwise skip the action and say in your report what you "
+    "wanted to do and why."
+)
+
+
+def main():
+    if not hook_payload().get('agent_id'):
+        return
+    print(json.dumps({'hookSpecificOutput': {
+        'hookEventName': 'PermissionRequest',
+        'decision': {'behavior': 'deny', 'message': MESSAGE},
+    }}))
+
+
+if __name__ == '__main__':
+    main()

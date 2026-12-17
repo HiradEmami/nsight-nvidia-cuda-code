@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Streams a tar.gz of all agentic traces for a session to stdout.
+# Usage: nsight-session-share <name>
+#
+# Archive layout:
+#   nsight-trace-<name>/
+#     host.json             (the host's session record)
+#     environment.json      (the host's environment record, when the session has one)
+#     conversation/         (Claude Code project history — the orchestrator's
+#                            <uuid>.jsonl AND every subagent transcript under
+#                            subagents/agent-*.jsonl; for a Codex session, its
+#                            .nsight/codex/sessions: one rollout-*.jsonl per thread)
+#     session-state/        (the session's .nsight/ workflow state: the events.jsonl ledger,
+#                            goal.md, session.yaml, the main agent's id, the
+#                            notes/, context/, summaries/ and skills/ directories (and those an
+#                            integration asks for), and the job records and logs in jobs/.
+#                            Nothing else under .nsight/ comes along: artifacts/, trees/, the
+#                            build cache and any scratch directory an agent made hold builds
+#                            and profiles.)
+#     <name>-broker/        (a broker's records from the host: broker.log, pin.json,
+#                            audit.jsonl and the job records and logs in jobs/, plus the
+#                            files its descriptor's share_files names, or its whole state
+#                            directory where the descriptor says share = "whole")
+#     egress/               (each pod's proxy logs, kept when it stopped: tinyproxy's log
+#                            of the hosts the agent asked for, and credproxy's model calls)
+set -euo pipefail
+
+SESSIONS="${NSIGHT_SESSIONS:-$HOME/.nsight-sessions}"
+NSIGHT_HOME="${NSIGHT_HOME:-$HOME/.nsight}"
+
+NAME="${1:?Usage: nsight-session-share <name>}"
+
+SESSION_DIR="$SESSIONS/$NAME"
+HOST_JSON="$NSIGHT_HOME/sessions/$NAME/host.json"
+PROJECT_DIR=$("$(dirname "$(realpath "$0")")/nsight-hostrec" projects-dir "$NAME") || exit 1
+PROJECT_SLUG=${PROJECT_DIR##*/}
+
+[ -f "$HOST_JSON" ] || { echo "nsight-session-share: session '$NAME' not found" >&2; exit 1; }
+# A Codex session keeps its conversation in the clone's .nsight/codex/sessions (copied without
+# following a link, as the rest of the clone is); the host keeps a Claude session's.
+BACKEND=$("$(dirname "$(realpath "$0")")/nsight-hostrec" field "$NAME" backend)
+if [ "$BACKEND" = "codex" ]; then
+    PROJECT_DIR="$SESSION_DIR/.nsight/codex/sessions"
+fi
+[ -d "$PROJECT_DIR"  ] || { echo "nsight-session-share: no trace found for session '$NAME'" >&2; exit 1; }
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+BUNDLE="$WORK/nsight-trace-$NAME"
+mkdir "$BUNDLE"
+cp "$HOST_JSON" "$BUNDLE/"
+# The clone's .nsight/host.json and environment.json are only where these two are mounted for the
+# agent: the host's copies are the records.
+ENV_JSON="$NSIGHT_HOME/sessions/$NAME/environment.json"
+if [ -f "$ENV_JSON" ] && [ ! -L "$ENV_JSON" ]; then cp "$ENV_JSON" "$BUNDLE/"; fi
+
+# The transcripts and the clone's .nsight/ are the agent's to write: they are copied from
+# directory fds without following a symlink anywhere (nsight_safefs), and no symlink and no
+# .git comes along, so a planted link (.nsight/goal.md -> ~/.ssh/id_ed25519) never brings an
+# operator file into a bundle meant for others.
+#   conversation/   the project directory, whole
+#   session-state/  the session's .nsight/ workflow state, by name; jobs/ only its records/logs
+#   <name>-broker/  a broker's state for the session, operator email's (notify) and each
+#                   integration's (nsight-integrations state): its records (BROKER_RECORDS, job
+#                   records) and the share_files its descriptor names, or the whole directory
+#                   where its descriptor says share = "whole"
+# The broker state is the host's, copied the same way, so the byte cap counts it too.
+INTEGRATION_STATES=("notify=records==$NSIGHT_HOME/notify/sessions/$NAME")
+while IFS=$'\t' read -r _integration _state _share _files; do
+    INTEGRATION_STATES+=("$_integration=$_share=$_files=$NSIGHT_HOME/$_state/$NAME")
+done < <("$(dirname "$(realpath "$0")")/nsight-integrations" state)
+# The .nsight directories integrations ask to have along (nsight-integrations share-dirs).
+NSIGHT_SHARE_DIRS=$("$(dirname "$(realpath "$0")")/nsight-integrations" share-dirs | tr '\n' ' ') \
+NSIGHT_SHARE_EGRESS="$NSIGHT_HOME/sessions/$NAME/egress" \
+python3 - "$(dirname "$(realpath "$0")")" "$NSIGHT_HOME/projects" "$PROJECT_SLUG" \
+        "$SESSION_DIR" "$BUNDLE" "${BACKEND:-claude}" \
+        ${INTEGRATION_STATES[@]+"${INTEGRATION_STATES[@]}"} <<'PY'
+import os
+import sys
+sys.path.insert(0, sys.argv[1])
+import nsight_safefs as fs
+
+projects, slug, session, bundle, backend = sys.argv[2:7]
+integration_states = [a.split("=", 3) for a in sys.argv[7:]]
+# The whole bundle's file bytes, by each file's logical size (a sparse file counts whole: its
+# copy and the tar would be), shared by every copy below: past it, share refuses.
+LEFT = [int(os.environ.get("NSIGHT_SHARE_MAX_BYTES") or 256 << 20)]
+
+
+def spend(n):
+    LEFT[0] -= n or 0
+
+
+SKIP = (".git",)
+
+
+def copy_file(src, name, dst):
+    try:
+        if fs.lstat_entry(src, name)[0] == "file":
+            spend(fs.copy_entry(src, name, dst, name, LEFT[0]))
+    except ValueError:
+        pass  # gone, or replaced: left out
+
+
+def conversation(out):
+    if backend == "codex":  # in the clone: walked from its root, no link followed
+        root, rel = fs.open_root(session), (".nsight", "codex", "sessions")
+    else:
+        root, rel = fs.open_root(projects), (slug,)
+    try:
+        src = fs.walk_dir(root, rel)
+    finally:
+        os.close(root)
+    dst = fs.walk_dir(out, ("conversation",), create=True)
+    try:
+        spend(fs.copy_tree(src, dst, LEFT[0], links=False, skip=SKIP))
+    finally:
+        os.close(src)
+        os.close(dst)
+
+
+def session_state(out):
+    dst = fs.walk_dir(out, ("session-state",), create=True)
+    root = fs.open_root(session)
+    try:
+        state = fs.walk_dir(root, (".nsight",))
+    except ValueError:
+        return  # no plain .nsight directory: nothing of it comes along
+    finally:
+        os.close(root)
+    try:
+        for f in ("events.jsonl", "goal.md", "session.yaml", "notify-cycle"):
+            copy_file(state, f, dst)
+        for d in ("notes", "context", "summaries", "skills") + tuple(os.environ.get("NSIGHT_SHARE_DIRS", "").split()):
+            try:  # a symlink there fails the walk: left out
+                spend(fs.copy_tree(state, dst, LEFT[0], rel=(d,), links=False, skip=SKIP))
+            except ValueError:
+                pass
+        job_records(state, dst)
+    finally:
+        os.close(state)
+        os.close(dst)
+
+
+def job_records(state, dst):
+    """jobs/*.json and jobs/*.log of `state`, into dst/jobs/."""
+    try:
+        jobs = fs.walk_dir(state, ("jobs",))
+    except ValueError:
+        return
+    try:
+        jobs_dst = fs.walk_dir(dst, ("jobs",), create=True)
+        for n in sorted(os.listdir(jobs)):
+            if n.endswith((".json", ".log")):
+                copy_file(jobs, n, jobs_dst)
+        os.close(jobs_dst)
+    finally:
+        os.close(jobs)
+
+
+# A broker's records: what every broker of the framework writes, and its jobs.
+BROKER_RECORDS = ("broker.log", "pin.json", "audit.jsonl")
+
+
+def integration_broker(out, name, share, files, state):
+    if not os.path.isdir(state):
+        return
+    src = fs.open_root(state)
+    dst = fs.walk_dir(out, (name + "-broker",), create=True)
+    try:
+        if share == "whole":
+            spend(fs.copy_tree(src, dst, LEFT[0], links=False))
+            return
+        for f in BROKER_RECORDS + tuple(n for n in files.split(",") if n):
+            copy_file(src, f, dst)
+        job_records(src, dst)
+    finally:
+        os.close(src)
+        os.close(dst)
+
+
+def egress(out):
+    """The host's egress logs for the session (bin/nsight _save_egress), whole."""
+    path = os.environ["NSIGHT_SHARE_EGRESS"]
+    if not os.path.isdir(path):
+        return
+    src = fs.open_root(path)
+    dst = fs.walk_dir(out, ("egress",), create=True)
+    try:
+        spend(fs.copy_tree(src, dst, LEFT[0], links=False))
+    finally:
+        os.close(src)
+        os.close(dst)
+
+
+out = fs.open_root(bundle)
+try:
+    conversation(out)
+    session_state(out)
+    egress(out)
+    for name, share, files, state in integration_states:
+        integration_broker(out, name, share, files, state)
+except ValueError as e:
+    sys.exit("nsight-session-share: %s" % e)
+finally:
+    os.close(out)
+PY
+# The main agent's id is host state (bin/nsight _write_main_agent_id).
+MAIN_ID="$NSIGHT_HOME/sessions/$NAME/main-agent-id"
+if [ -f "$MAIN_ID" ] && [ ! -L "$MAIN_ID" ]; then cp "$MAIN_ID" "$BUNDLE/session-state/"; fi
+# A link that raced in between a check and its copy is dropped, never followed later.
+find "$BUNDLE" -type l -exec rm -f {} +
+
+# Agents may save profiler databases outside artifacts/, including context/.
+# Nsight reports embed the process environment and cannot be safely shared as
+# agentic text traces. Exclude them wherever they were saved in the bundle.
+find "$BUNDLE" -type f \( -name '*.nsys-rep' -o -name '*.ncu-rep' -o -name '*.sqlite' \) -delete
+
+# A Codex conversation carries the model's reasoning as encrypted_content, ciphertext only the
+# provider reads. It tells a reader nothing, and long runs of it match the key shapes below.
+python3 - "$BUNDLE/conversation" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+ENCRYPTED = re.compile(rb'"encrypted_content": ?"[^"]*"')
+for path in Path(sys.argv[1]).rglob('rollout-*.jsonl'):
+    data = path.read_bytes()
+    stripped = ENCRYPTED.sub(b'"encrypted_content": "<omitted>"', data)
+    if stripped != data:
+        path.write_bytes(stripped)
+PY
+
+# Credentials reach the transcripts whenever an agent prints its environment or reads a file.
+# The agent holds no real credential (the proxy does), so anything shaped like a known key is
+# redacted and warned about: a key the operator pasted into a prompt, or one a tool printed.
+python3 - "$BUNDLE" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+bundle = Path(sys.argv[1])
+
+# Shapes of credentials that may not appear in a bundle.
+SHAPES = {
+    'NVIDIA API key': rb'nvapi-[A-Za-z0-9_-]{20,}',
+    'sk- API key': rb'(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}',
+    'GitHub token': rb'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}',
+    'GitLab token': rb'glpat-[A-Za-z0-9_-]{20,}',
+    'AWS access key': rb'(?<![A-Z0-9])AKIA[0-9A-Z]{16}(?![A-Z0-9])',
+    'Slack token': rb'xox[abprs]-[A-Za-z0-9-]{10,}',
+    'private key': rb'-----BEGIN [A-Z ]*PRIVATE KEY-----',
+}
+
+# Linear in the bundle: line numbers are counted on from the previous match, at most
+# CAUGHT_MAX matches are listed (the rest counted), and the whole pass has a time budget,
+# past which share refuses rather than emit a bundle it has not finished redacting.
+import time
+CAUGHT_MAX = 100
+DEADLINE = time.monotonic() + float(__import__('os').environ.get('NSIGHT_SHARE_REDACT_S') or 300)
+caught, more = [], 0
+for f in sorted(p for p in bundle.rglob('*') if p.is_file()):  # nsight-lint: ok the bundle: our temp dir, links already dropped
+    if time.monotonic() > DEADLINE:
+        sys.exit('nsight-session-share: redaction ran out of time; no bundle written')
+    data = original = f.read_bytes()  # nsight-lint: ok the bundle: our temp dir
+    where = ''.join(c for c in str(f.relative_to(bundle.parent)) if c.isprintable())
+    for label, shape in SHAPES.items():
+        line, pos = 1, 0
+        for m in re.finditer(shape, data):
+            line += data.count(b'\n', pos, m.start())
+            pos = m.start()
+            if len(caught) < CAUGHT_MAX:
+                caught.append(f'  {where}:{line}: {label}')
+            else:
+                more += 1
+        data = re.sub(shape, f'<REDACTED:{label}>'.encode(), data)
+    if data != original:
+        f.write_bytes(data)  # nsight-lint: ok the bundle: our temp dir
+
+if caught:
+    print('nsight-session-share: WARNING — redacted credentials '
+          '(rotate any that are still live):', *caught, sep='\n', file=sys.stderr)
+    if more:
+        print('  ... and %d more' % more, file=sys.stderr)
+PY
+
+# Claude Code keeps its project directories private; the bundle is for others to read.
+chmod -R u+rwX,go+rX "$BUNDLE"
+
+# COPYFILE_DISABLE: macOS tar would otherwise add an AppleDouble ._* member per file.
+COPYFILE_DISABLE=1 tar -czf - -C "$WORK" "nsight-trace-$NAME"

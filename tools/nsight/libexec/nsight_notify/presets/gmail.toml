@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+description = "Gmail (smtp.gmail.com). Use an app password: Google account > Security > 2-Step Verification > App passwords"
+host = "smtp.gmail.com"
+port = 587
+security = "starttls"

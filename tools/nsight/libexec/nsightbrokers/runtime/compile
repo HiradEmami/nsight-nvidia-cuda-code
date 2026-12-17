@@ -1,0 +1,55 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# The compile phase of a substrate that builds inside an image, run as `bash runtime/compile`
+# from a compilation's working directory, which holds spec/ (the job's spec), runtime/ (these
+# scripts) and trees/<key>/ (each tree to build). It puts each where a job finds it
+# (common.sh: the runtime at /opt/nsight-runtime, the spec at /nsight/spec, a tree at
+# /nsight/builds/<key>), replacing what an earlier compilation on the image left there. When the
+# spec has a build it then runs the runtime's build in the substrate's own compiler cache
+# (NSIGHT_RT_CCACHE=provided: the substrate sets CCACHE_DIR, made here when missing, and
+# CCACHE_MAXSIZE); the builds' records stay at /nsight/build-out. It prints `nsight-build: started`
+# before the builds, the compiler cache's counters as `nsight-ccache: <line>`, and for each build
+# that failed `nsight-build: failed <key>` and the end of its log; its last line is
+# `nsight-build: done`, followed by ` failed <key>...` when a build failed, and it then exits 1.
+# Output that lacks the closing line comes from a compilation that did not run to its end.
+# NSIGHT_RT_RUNTIME, NSIGHT_RT_SPEC, NSIGHT_RT_BUILDS and NSIGHT_RT_BUILD_OUT move the places (the tests).
+set -eu
+RUNTIME=${NSIGHT_RT_RUNTIME:-/opt/nsight-runtime}
+SPEC=${NSIGHT_RT_SPEC:-/nsight/spec}
+BUILDS=${NSIGHT_RT_BUILDS:-/nsight/builds}
+BUILD_OUT=${NSIGHT_RT_BUILD_OUT:-/nsight/build-out}
+TAIL_LINES=40
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(dirname "$here")
+rm -rf "$SPEC" "$RUNTIME"
+mkdir -p "$BUILDS" "$BUILD_OUT" "$RUNTIME" "$SPEC"
+cp -a "$here/." "$RUNTIME/"
+cp -a "$work/spec/." "$SPEC/"
+job=$(cat "$SPEC/job")
+for t in "$work"/trees/*; do
+    if [ -d "$t" ]; then mv "$t" "$BUILDS/${t##*/}"; fi
+done
+if [ ! -f "$SPEC/build" ]; then echo "nsight-build: done"; exit 0; fi
+
+echo "nsight-build: started"
+if [ -n "${CCACHE_DIR:-}" ]; then mkdir -p "$CCACHE_DIR"; fi
+NSIGHT_RT_SPEC=$SPEC NSIGHT_RT_BUILDS=$BUILDS NSIGHT_RT_OUT=$BUILD_OUT NSIGHT_RT_CCACHE=provided \
+    bash "$RUNTIME/build"
+stats=$BUILD_OUT/.nsight-job/$job/ccache-stats-build
+if [ -f "$stats" ]; then tr '\t' ' ' < "$stats" | sed 's/^/nsight-ccache: /'; fi
+failed=""
+for rc in "$BUILD_OUT/.nsight-job/$job"/build/*/rc; do
+    [ -f "$rc" ] || continue
+    if [ "$(cat "$rc")" != 0 ]; then
+        d=${rc%/rc}
+        echo "nsight-build: failed ${d##*/}"
+        tail -n "$TAIL_LINES" "$d/log"
+        failed="$failed ${d##*/}"
+    fi
+done
+if [ -z "$failed" ]; then echo "nsight-build: done"; exit 0; fi
+echo "nsight-build: done failed$failed"
+exit 1

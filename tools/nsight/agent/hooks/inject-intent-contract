@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+SubagentStart hook — seeds a loop role with its cycle's intent.
+
+Every cycle has an INTENT (the fold's INTENTS table; `proposal.intent`, carried as
+cycle_intent): the contract the acting roles work under — what the cycle may change and what
+counts as success. Its guidance lives in <intents root>/<intent>/: a manifest.json whose
+`description` is the line propose chooses by and whose `roles` map names each role's topics.
+Intent topics are imperative (a contract); the domain's facts arrive from
+inject-domain-knowledge, in a block of their own.
+
+  - apply, verify, adversary: the cycle intent's topics for the role. An intent whose pack maps
+    the role to nothing (advance, the role bodies' own default) injects nothing. The close-out
+    measurement (CLOSEOUT_INTENT) hands verify its contract the same way.
+  - propose CHOOSES the intent, so it is handed the menu instead: every intent's description,
+    the path of the pack's `propose` topic (how to propose under it — never injected), the
+    intent of the cycle in flight, and why its last proposal was refused, if it was. In the
+    last stretch of the session's cycle limit (max_cycles in the host record's limits, via
+    cycle_state) it is also told how many
+    cycles remain; no other role, and propose before that stretch, hears of the limit.
+
+Over the injection cap, the role is handed the topic files to read instead. Fail-open: any
+missing file, manifest, intent or bad input injects nothing and never blocks the role's start.
+"""
+import math
+
+from _nsight_hookio import emit_context, hook_payload, payload_role
+from _nsight_fold import INTENTS
+from _nsight_knowledge import (ACTING_ROLES, cycle_state, DECIDING_ROLE, domain_topic_texts,
+                            framed, intent_dir, manifest_topics, read_manifest, topics_block)
+
+
+def contract_block(intent, role):
+    """The cycle intent's contract for an acting role, or '' when its pack maps the role to
+    nothing."""
+    d = intent_dir(intent)
+    if d is None:
+        return ''
+    texts = domain_topic_texts(d, manifest_topics(read_manifest(d).get('roles'), role))
+    return topics_block(
+        f'cycle intent: {intent}',
+        f'the contract the {role} role works under this cycle; any domain facts you are given '
+        'apply within it',
+        texts, f'Your {intent} contract is too large to inject here.')
+
+
+def menu_block(intent, refused):
+    """propose's intent menu: every intent in INTENTS with its pack's description and, when
+    the pack maps a propose topic, the path to read before proposing under it; the intent the
+    last recorded proposal ran under; and why the last proposal was refused, if it was."""
+    lines = []
+    if refused:
+        lines += [f'YOUR LAST PROPOSAL WAS NOT RECORDED: {refused}.', '']
+    for name in INTENTS:
+        d = intent_dir(name)
+        manifest = read_manifest(d) if d is not None else {}
+        desc = manifest.get('description', '')
+        desc = desc.strip() if isinstance(desc, str) else ''
+        lines.append(f'- {name}: {desc or "(no description)"}')
+        for t in manifest_topics(manifest.get('roles'), DECIDING_ROLE):
+            if (d / f'{t}.md').is_file():
+                lines.append(f'  Read before proposing it: {d / f"{t}.md"}')
+    lines += ['', f'PREVIOUS CYCLE INTENT: {intent or "none yet"}']
+    return framed('cycle intents', "choose this cycle's intent", '\n'.join(lines))
+
+
+TAIL_FRACTION = 0.10
+TAIL_MIN = 2
+
+
+def budget_block(max_cycles, started):
+    """propose's cycle budget, only in the last max(TAIL_MIN, 10%) cycles of the limit: how many
+    remain counting the proposal it is about to make. None before that stretch, with no limit,
+    or past the limit."""
+    if not max_cycles:
+        return None
+    remaining = max_cycles - started
+    if remaining < 1 or remaining > max(TAIL_MIN, math.ceil(TAIL_FRACTION * max_cycles)):
+        return None
+    if remaining == 1:
+        body = ('1 cycle remains, the one you are about to propose: this is the last cycle, and '
+                'the session closes out after it. Choose a change you can land and verify in '
+                'it. If none will fit, report no-move.')
+    else:
+        body = (f'{remaining} cycles remain, counting the one you are about to propose. Choose a '
+                'change you can land and verify within them. If none will fit, report no-move.')
+    return framed('cycle budget', 'how many cycles this session has left', body)
+
+
+def main():
+    payload = hook_payload()
+    role = payload_role(payload)
+    if role not in ACTING_ROLES and role != DECIDING_ROLE:
+        return
+    cycle = cycle_state()
+    if role == DECIDING_ROLE:
+        blocks = [menu_block(cycle['last_intent'], cycle['refused']),
+                  budget_block(cycle['max_cycles'], cycle['cycles_started'])]
+    else:
+        blocks = [contract_block(cycle['intent'], role)]
+    emit_context(payload, 'SubagentStart', blocks)
+
+
+if __name__ == '__main__':
+    main()

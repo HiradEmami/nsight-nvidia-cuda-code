@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# The build context is the repo root; the images COPY from agent/, libexec/, integrations/ and
+# harness/. Patterns match at any depth only with **/.
+**/__pycache__
+**/*.pyc
+.git
+**/.claude
+**/.venv
+**/*.tar.gz

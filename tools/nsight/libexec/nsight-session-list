@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Lists every session with a clone or a host record (nsight_hostrec.session_names), most recently
+# active first.
+#   --running   only sessions whose agent container is up
+#   --limit N   at most N sessions
+import argparse
+import subprocess
+import sys
+from datetime import datetime, timezone, timedelta
+
+import nsight_jobs  # text the agent wrote, made safe for the terminal
+import nsight_hostrec  # the host record, every field validated
+import nsight_session  # the clone read safely: last activity
+import nsight_sessionview  # the goal
+
+SESSIONS = nsight_hostrec.sessions_dir()
+
+
+def _running_names():
+    # A session runs while its nsight-<name>-agent container is up (bin/nsight's _agent_running).
+    try:
+        out = subprocess.check_output(
+            ['podman', 'ps', '--filter', 'name=^nsight-.+-agent$', '--format', '{{.Names}}'],
+            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+        ).decode()
+    except Exception:
+        sys.exit('nsight: could not list running containers (podman ps failed)')
+    return {n[len('nsight-'):-len('-agent')] for n in out.split()
+            if n.startswith('nsight-') and n.endswith('-agent')}
+
+
+def _positive_int(text):
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError('must be at least 1')
+    return n
+
+
+def _fmt_dt(dt: datetime) -> str:
+    return dt.astimezone().strftime('%Y-%m-%d %H:%M')
+
+
+def _fmt_duration(delta: timedelta) -> str:
+    secs = max(0, int(delta.total_seconds()))
+    if secs < 3600:
+        return f'{secs // 60}m'
+    if secs < 86400:
+        return f'{secs // 3600}h'
+    return f'{secs // 86400}d'
+
+
+def _gather(name):
+    session_dir = SESSIONS / name
+    host = nsight_hostrec.path_of(name)
+    if not (host.exists() or host.is_symlink()):
+        return {'name': name, 'error': "(no host record: its create did not finish; "
+                "remove it with `nsight session rm %s`)" % name,
+                'last_dt': None, 'session_dir': session_dir}
+    rec = nsight_hostrec.raw(name)
+    if not rec:
+        return {'name': name, 'error': '(corrupt metadata)', 'last_dt': None, 'session_dir': session_dir}
+    meta = nsight_hostrec.load(name, rec=rec)  # every field validated
+    if not session_dir.is_dir():
+        return {'name': name, 'error': "(no clone: remove it with `nsight session rm %s`)" % name,
+                'last_dt': None, 'session_dir': session_dir}
+
+    start = nsight_session.created(meta)
+    start_dt = datetime.fromtimestamp(start, tz=timezone.utc) if start is not None else None
+    last = nsight_session.last_active(name, session_dir, meta)
+    last_dt = datetime.fromtimestamp(last, tz=timezone.utc) if last is not None else None
+
+    return {
+        'name': name,
+        'session_dir': session_dir,
+        'source': meta.get('source_text', '?'),
+        'alias': meta.get('alias'),
+        'goal': nsight_sessionview.goal(session_dir) or '—',
+        'start_dt': start_dt,
+        'last_dt': last_dt,
+        'error': None,
+    }
+
+
+def _render(s: dict, label_width: int):
+    if s['error']:
+        print(f"{s['name']}  {s['error']}")
+        return
+
+    if s['start_dt']:
+        if s['last_dt'] and s['last_dt'] > s['start_dt']:
+            time_str = (f"{_fmt_dt(s['start_dt'])} → {_fmt_dt(s['last_dt'])}"
+                        f"  ({_fmt_duration(s['last_dt'] - s['start_dt'])})")
+        else:
+            time_str = _fmt_dt(s['start_dt'])
+    else:
+        time_str = '—'
+
+    print(f"{s['name']}  ({s['source']})")
+    if s['alias']:
+        print(f"  {'alias':<{label_width}}{s['alias']}")
+    print(f"  {'goal':<{label_width}}{s['goal']}")
+    print(f"  {'time':<{label_width}}{time_str}")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='nsight session ls')
+    parser.add_argument('--running', action='store_true',
+                        help='only sessions whose agent is running')
+    parser.add_argument('--limit', type=_positive_int, metavar='N',
+                        help='at most N sessions, most recently active first')
+    args = parser.parse_args()
+
+    sys.stdout = nsight_jobs.TerminalSafeStream(sys.stdout)  # goals, aliases: the agent's text
+    names = nsight_hostrec.session_names()  # as `nsight session rm --older-than` finds them
+    if not names:
+        print('No sessions. Use: nsight session create <repo-path> --environment <image>')
+        return
+
+    if args.running:
+        names &= _running_names()
+        if not names:
+            print('No running sessions.')
+            return
+
+    sessions = [_gather(n) for n in names]
+
+    _EPOCH = datetime.fromtimestamp(0, tz=timezone.utc)
+    sessions.sort(key=lambda s: (-(s['last_dt'] or _EPOCH).timestamp(), s['name']))
+    if args.limit:
+        sessions = sessions[:args.limit]
+
+    for i, s in enumerate(sessions):
+        if i > 0:
+            print()
+        _render(s, label_width=6)
+
+
+if __name__ == '__main__':
+    main()

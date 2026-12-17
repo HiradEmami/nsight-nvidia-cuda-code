@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""stop-orchestrator — frontmatter Stop hook for the orchestrator.
+
+When the orchestrator goes to end its turn, fold the event log; if an open obligation
+has no worker on it (anything not RUNNING), hold the turn open once and tell the
+orchestrator the frontier. It decides what to do with that — the hook only
+makes sure it ended the turn having seen it.
+
+Allows the stop, silently, when:
+  - nothing is open (intake, a finished loop, a clean terminal)
+  - everything open is RUNNING — a background worker owns it, and its completion
+    notification wakes the orchestrator. Codex sends no such notification
+    (NSIGHT_BACKEND=codex): there a RUNNING obligation holds the turn open once too, to wait
+    on its worker
+  - under Codex, confirm_required is the only obligation with no worker: a Codex
+    orchestrator asks the operator in plain text, which ends its turn
+  - an operator limit holds the loop (limit_banners: an essential meter over its budget, or
+    the cycle limit reached): the session waits for the operator, its obligations left
+    open, and resumes where it was when the limit is raised. Under Codex a RUNNING
+    obligation still holds the turn open once, to wait on its worker
+  - stop_hook_active is set — the orchestrator already saw the frontier this turn and
+    chose to stop anyway; that choice stands
+  - anything goes wrong reading the log (fail open: this hook never wedges a turn)
+"""
+import json
+import os
+
+from _nsight_hookio import hook_payload
+from _nsight_fold import drain_target, fold_frontier, git_root, read_events
+from _nsight_limits import limit_banners
+from _nsight_hooklib import frontier_text
+
+
+def main():
+    if hook_payload().get('stop_hook_active'):
+        return
+
+    try:
+        root = git_root()
+        events = read_events(root)
+        folded = fold_frontier(events)
+    except Exception:
+        return
+
+    codex = os.environ.get('NSIGHT_BACKEND') == 'codex'
+    unowned = [] if limit_banners(folded, root) else [
+        ob for ob in folded['open'] if ob.get('state') != 'running'
+        and not (codex and ob['type'] == 'confirm_required')]
+    if not unowned:
+        running = [ob for ob in folded['open'] if ob.get('state') == 'running']
+        if running and codex:
+            print(json.dumps({
+                'decision': 'block',
+                'reason': ('A role is still working: ' + ', '.join(
+                    f"{drain_target(ob['type'])} (agent {ob.get('agent_id')})" for ob in running)
+                    + '. Codex does not wake you when it finishes: wait on it before you end '
+                    'your turn, then run nsight-frontier.'),
+            }))
+        return
+
+    print(json.dumps({
+        'decision': 'block',
+        'reason': ('The workflow frontier has open obligations with no worker on them (%s). '
+                   'The frontier, as nsight-frontier prints it:\n%s'
+                   % (', '.join(ob['type'] for ob in unowned), frontier_text(events, root))),
+    }))
+
+
+if __name__ == '__main__':
+    main()
