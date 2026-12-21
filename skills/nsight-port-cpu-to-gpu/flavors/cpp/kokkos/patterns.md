@@ -471,7 +471,9 @@ With the `nvcc_wrapper` path you MUST pass:
 
 `--extended-lambda` allows `__device__` lambdas (KOKKOS_LAMBDA);
 without it the kernel lambda fails to compile. Detect the compiler
-and add these only for the Kokkos build path, not the CPU path.
+and add these only for the Kokkos build path, not the CPU path. A Make
+build also passes `-arch=sm_NN` for the detected compute capability
+(the [Make pattern](build-integration.md#make-patterns)).
 
 ### 6. Capturing `this` / class members in a lambda
 
