@@ -7,6 +7,21 @@ This is **OpenMP target offload**. The enabling flag is `-mp=gpu`
 (nvfortran) — **never `-fopenmp`**, which on nvfortran only enables host
 multithreading.
 
+The `-mp` and `-gpu` flags below were taken from `nvfortran -help -mp`
+and `nvfortran -help -gpu` of NVIDIA HPC SDK 25.7. On another SDK
+version, confirm each with the same two commands.
+
+Verified on NVIDIA HPC SDK 25.7 (`nvfortran` 25.7-0, CUDA 12.9) under
+WSL 2 with `memory_mode` `separate` and `managed`, in sibling and in
+inline translation mode, on a 1-D advection program: the standalone
+test passed, the GPU run printed the marker, and the sanitizer command
+of Phase 4d (Compute Sanitizer 2025.2.1) ended `ERROR SUMMARY: 0
+errors` on the port and reported a planted 64-element overrun. Every
+GPU build carried the flags of the Makefile pattern below; the pattern
+as written, `nvfortran` on both paths, was run on the sibling ports.
+`unified` was not run (programs built with it stop at start-up on that
+machine); neither was a gfortran offload build.
+
 ## Principles
 
 1. **Dual path** — CPU build unchanged; GPU path behind include guard
@@ -32,6 +47,7 @@ multithreading.
 |---------|------|
 | OpenMP GPU offload | `-mp=gpu` |
 | Target architecture | `-gpu=ccNN` (e.g. `cc80`, `cc90`) |
+| Separate memory | `-gpu=ccNN,mem:separate` |
 | Managed memory | `-gpu=ccNN,mem:managed` |
 | Unified memory | `-gpu=ccNN,mem:unified` |
 | Free-format | `-Mfree` |
@@ -49,17 +65,21 @@ multithreading only.
 | Preprocess | `-cpp` |
 
 gfortran offload maturity lags nvfortran for HPC codes; prefer
-nvfortran when available.
+nvfortran when available. No gfortran offload build was run for this
+pack: the test machine's gfortran 13.3 has no nvptx offload compiler
+(a `target` region failed to link there with `could not find
+accel/nvptx-none/mkoffload`). The `-gpu=mem:` memory modes are
+nvfortran options; see [Memory mode](#memory-mode) for a gfortran
+port.
 
 ## Build notes to capture (`.nsight-ai-port/build_notes.txt`)
 
-- Exact GPU compiler + flags per `memory_mode`
+- Exact GPU compiler + flags, with `MEMORY_MODE` copied from
+  `config.json:memory_mode` (`-gpu=ccNN,mem:<mode>`)
 - The include guard symbol (default `USE_OPENMP`)
 - How each `{parent}/openmp/` subdir is compiled and archived
 - Whether the project uses configure-time `#ifdef` scanning (makedep,
   autotools) that may break on module-level guards
-- Whether `!$omp requires unified_shared_memory` is needed (unified /
-  managed modes)
 - The **ambient** `FC`/`CC` values inherited from the shell (or "unset"),
   and who owns compiler choice (Makefile `:=` / CMake / wrapper script)
 - The CPU and GPU build tree paths — they must differ
@@ -77,6 +97,8 @@ the "never clean unconditionally" policy are in
 ```makefile
 # The ONE variable that must come from the environment. `?=` on purpose.
 USE_OPENMP ?= 0
+# config.json:memory_mode, copied here: separate | managed | unified
+MEMORY_MODE := separate
 
 # Owned by the Makefile — `:=`, never `?=`. Same vendor on both paths.
 FC     := nvfortran
@@ -90,7 +112,7 @@ ifeq ($(USE_OPENMP),1)
   ifeq ($(GPU_CC),)
     $(error Could not detect compute capability; pass GPU_CC=NN explicitly)
   endif
-  FFLAGS := -O2 -Mpreprocess -mp=gpu -gpu=cc$(GPU_CC) -DUSE_OPENMP
+  FFLAGS := -O2 -Mpreprocess -mp=gpu -gpu=cc$(GPU_CC),mem:$(MEMORY_MODE) -DUSE_OPENMP
 else
   CONFIG := cpu
   FFLAGS := -O2 -Mpreprocess
@@ -106,8 +128,9 @@ $(OBJDIR)/%.o: %.f90
 	$(FC) $(FFLAGS) -module $(MODDIR) -I$(MODDIR) -c $< -o $@
 ```
 
-- Append `,mem:managed` / `,mem:unified` to `-gpu=` per
-  `config.json:memory_mode` (see [Memory mode](#memory-mode) below).
+- Set the `MEMORY_MODE :=` line to `config.json:memory_mode`. The one
+  `FFLAGS` line then carries `mem:<mode>` to every compile and to the
+  link (see [Memory mode](#memory-mode) below).
 - `-Mpreprocess` (or `-cpp`) stays on **both** paths: the CPU build must
   still process the `#ifdef` at the dispatch site.
 - Export variables to sub-makes when the tree uses recursive Make.
@@ -115,7 +138,7 @@ $(OBJDIR)/%.o: %.f90
   rather than a brittle exact-match `ifeq ($(FC),…)`:
   ```makefile
   ifneq (,$(findstring nvfortran,$(FC)))
-    FFLAGS += -mp=gpu -gpu=cc$(GPU_CC)
+    FFLAGS += -mp=gpu -gpu=cc$(GPU_CC),mem:$(MEMORY_MODE)
   endif
   ```
 - After the first build of each configuration, confirm which compiler ran
@@ -129,10 +152,13 @@ $(OBJDIR)/%.o: %.f90
   OpenMP, not device offload:
   ```cmake
   target_compile_options(myproj PRIVATE
-    $<$<COMPILE_LANGUAGE:Fortran>:-mp=gpu;-gpu=cc80>)
-  target_link_options(myproj PRIVATE -mp=gpu -gpu=cc80)
+    $<$<COMPILE_LANGUAGE:Fortran>:-mp=gpu;-gpu=cc80,mem:separate>)
+  target_link_options(myproj PRIVATE -mp=gpu -gpu=cc80,mem:separate)
   target_compile_definitions(myproj PRIVATE USE_OPENMP)
   ```
+  with the detected compute capability in place of `80` and
+  `config.json:memory_mode` in place of `separate`. The Make pattern
+  above was run for this pack; this CMake fragment was not.
 - Apply options to **project** targets only, never to imported/vendored
   targets.
 - Prefer `cmake --build .` without pinning a single target — agents may
@@ -158,16 +184,41 @@ $(OBJDIR)/%.o: %.f90
 
 ## Memory mode
 
-- **separate**: `-mp=gpu -gpu=ccNN`. Data residency managed by hoisted
-  `!$omp target data` regions in source.
-- **managed**: `-mp=gpu -gpu=ccNN,mem:managed` + `!$omp requires
-  unified_shared_memory` in offloaded modules.
-- **unified**: `-mp=gpu -gpu=ccNN,mem:unified` + `!$omp requires
-  unified_shared_memory`. Assumes coherent memory (e.g. GH200).
+`MEMORY_MODE` in the build file must equal `config.json:memory_mode`.
+What the source carries in each mode is the table in
+[patterns.md](patterns.md#map-clauses--memory-mode-policy); the flags
+are:
 
-When `!$omp requires unified_shared_memory` is present, every
-translation unit that touches device data should compile with the
-matching memory flag, or the requires directive will conflict.
+| `memory_mode` | `-gpu=` | Source | Run on `nvfortran` 25.7 (WSL 2) |
+|---------------|---------|--------|---------------------------------|
+| `separate` | `ccNN,mem:separate` | compute directives; `!$omp target data` around the caller's loop | yes |
+| `managed` | `ccNN,mem:managed` | compute directives only | yes |
+| `unified` | `ccNN,mem:unified` | compute directives only | no: it compiles; on the test machine the program stops at start-up |
+
+- **No source carries `!$omp requires unified_shared_memory`**, in any
+  mode: `nvfortran` 25.7 aborts the compile of such a file with
+  `NVFORTRAN-F-1277` under `mem:separate`, under `mem:managed` and
+  with no `-gpu=mem` option.
+- **Write the mode out, also for `separate`.** `-gpu=ccNN` with no
+  `mem:` option moved the same data as `-gpu=ccNN,mem:separate` on
+  `nvfortran` 25.7; the explicit form keeps the mode visible on every
+  compile line.
+- **Same flags on every project source of the GPU path, and on the
+  link.** In `managed` mode an array is in managed memory only when the
+  file that allocates it was compiled with `-gpu=mem:managed`: with the
+  main program compiled without the flag, its allocatable array was
+  copied to the device and back on every call (`nvfortran` 25.7).
+- **`unified`** needs a platform where the GPU reaches every host
+  allocation (a coherent platform such as GH200, or HMM). No run backs
+  it for this pack: where the platform lacks unified memory, a
+  `-gpu=mem:unified` program stops at start-up with `Accelerator Fatal
+  Error: The application was compiled with -gpu=unified, but this
+  platform does not support Unified Memory.` When that happens, record
+  it in `build_notes.txt` and ask the user for another mode.
+- **gfortran** has none of these flags, and no gfortran build was run
+  for this pack. When the GPU path must be built by gfortran, record
+  that in `build_notes.txt` and ask the user before building a
+  `managed` or `unified` port with it.
 
 ## Verification Hooks
 
@@ -189,6 +240,10 @@ matching memory flag, or the requires directive will conflict.
   on CPU flags where `#ifdef` appears in sources (see `translation.md`).
 - Mixing memory-mode flags (`mem:managed`) with explicit `map`
   clauses — pick one strategy per `memory_mode`.
+- A `!$omp requires unified_shared_memory` line in any file: `nvfortran`
+  25.7 builds it only with `-gpu=mem:unified`.
+- A `MEMORY_MODE` in the build file that differs from
+  `config.json:memory_mode`.
 - `?=` for compiler variables, which lets a stale ambient `FC` silently
   take over the build.
 - CPU and GPU builds sharing one object/`.mod` tree or one CMake binary
