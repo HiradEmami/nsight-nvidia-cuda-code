@@ -178,6 +178,14 @@ BUILD_ROOT ?= $(NSIGHT_AI_PORT_BUILD_DIR)
 OBJDIR     := $(BUILD_ROOT)/$(CONFIG)/obj
 BIN        := $(BUILD_ROOT)/$(CONFIG)/myproj
 
+SRCS := src/main.cpp src/physics/solver.cpp
+# The translated .cu files, on the GPU path only: the CPU path has no nvcc.
+ifeq ($(USE_CUDA),1)
+  CU_SRCS := src/physics/cuda/compute_kernel_cuda.cu
+else
+  CU_SRCS :=
+endif
+
 OBJS := $(patsubst %.cpp,$(OBJDIR)/%.o,$(SRCS)) \
         $(patsubst %.cu,$(OBJDIR)/%.o,$(CU_SRCS))
 
@@ -195,6 +203,12 @@ discouraged. CPU and GPU objects never share a path, so alternating
 `bash build_correctness.sh` and `USE_CUDA=1 bash build_correctness.sh`
 cannot produce a half-CPU/half-GPU binary, and each configuration stays
 incremental.
+
+`CU_SRCS` is empty on the CPU path on purpose. Measured with the `.cu`
+files listed on both paths: the CPU build ran the `%.cu` rule with an
+empty `$(NVCC)` (`make: c: Permission denied`, which Make ignores
+because the command then starts with `-c`) and stopped at the link,
+where `ld` could not find the objects of the `.cu` files.
 
 ### Never clean *unconditionally*
 
@@ -265,6 +279,58 @@ identical results" or "`gpu_active_pct` is 0".
 - Mixing the final link: if the program is linked by the host compiler,
   add `-lcudart`; if linked by `nvcc`, it adds the runtime
   automatically.
+- `cuda/device_buffers.hpp` (below) is the one other header of the
+  port a host-compiled file includes; it is plain C and C++.
+
+## Device-buffer helpers
+
+A `separate`-mode port whose caller keeps its data on the device across
+a loop
+([patterns.md](patterns.md#calls-inside-a-loop--keep-the-data-on-the-device))
+has one more pair of files, `cuda/device_buffers.hpp` and
+`cuda/device_buffers.cu`, at the source root. Add them to the build
+once, on the GPU path only:
+
+- `cuda/device_buffers.cu` is compiled by `nvcc` with the flags of a
+  translated `.cu`, and its object is linked into the program whose
+  caller includes the header;
+- the source root's `cuda/` directory goes on the include path of the
+  host-compiled sources, so `#include "device_buffers.hpp"` resolves
+  from any `{parent}`.
+
+Make (`make` runs at the source root): one more entry on the `CU_SRCS`
+line of the `USE_CUDA` branch
+([Per-configuration object trees](#per-configuration-object-trees)),
+
+```makefile
+  CU_SRCS := src/physics/cuda/compute_kernel_cuda.cu cuda/device_buffers.cu
+```
+
+and one more flag on the `CXXFLAGS` line of the `USE_CUDA` branch:
+
+```makefile
+  CXXFLAGS  := -O2 -std=c++17 -DUSE_CUDA -Icuda
+```
+
+CMake, inside `if(USE_CUDA)`, after the target exists:
+
+```cmake
+  target_sources(myproj PRIVATE ${CMAKE_SOURCE_DIR}/cuda/device_buffers.cu)
+  target_include_directories(myproj PRIVATE ${CMAKE_SOURCE_DIR}/cuda)
+```
+
+The CPU path compiles neither file and needs no flag: the caller
+includes the header under `#ifdef USE_CUDA`.
+
+In a C project (`config.json:source_dialect` is `c`) the header is
+`cuda/device_buffers.h`, and in the build blocks of
+[c-sources.md](../c-sources.md#a-pack-with-no-c-form)
+`cuda/device_buffers.cu` joins `GPU_SRCS` and `-Icuda` joins
+`C_INCLUDES` (CMake: `${CMAKE_SOURCE_DIR}/cuda` joins the include
+directories). Run with the Make block: a C99 program with its sources
+under `src/` and the helpers at the source root gave the CPU program's
+output, 512 launches and 3 transfers for 256 steps, and `0 errors`
+under the sanitizer. No run backs the CMake entry.
 
 ## Correctness and performance build scripts
 
@@ -345,6 +411,11 @@ stop before running tests; numerical agreement cannot waive this gate.
   `{parent}/cuda/test/` dirs created by the translate subskill.
 - `compute-sanitizer ./test_{function}` for memory-error and
   no-kernel-launch detection.
+- `separate` mode, a call inside a loop: the launch and transfer
+  counts of the
+  [residency check](translation.md#residency-check) on the GPU run,
+  then the
+  [sanitizer run of the loop](translation.md#sanitizer-run-of-the-loop).
 
 ## NVTX / Profiling (Nsys Orchestrator)
 
@@ -366,6 +437,10 @@ stop before running tests; numerical agreement cannot waive this gate.
   `add_compile_definitions(USE_CUDA)` (the `#ifdef` is then silently
   skipped).
 - `%.cpp`-only build rules that never compile the new `.cu` files.
+- In `separate` mode, a function with `phases.integrate: true` whose
+  call site inside a loop still calls `{function}_cuda` (host
+  pointers), with no `residency-deferred:` line recorded: it allocates
+  and copies on every call.
 - Adding `make clean` / wiping objects on every build.
 - `?=` for compiler variables, which lets a stale ambient `CXX`/`NVCC`
   silently take over the build.
