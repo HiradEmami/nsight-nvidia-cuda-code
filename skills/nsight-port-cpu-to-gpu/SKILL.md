@@ -3,10 +3,12 @@ license: CC-BY-4.0 AND Apache-2.0
 name: nsight-port-cpu-to-gpu
 description: >-
   Guide an agent through GPU-accelerating a codebase: setup interview,
-  flavor-specific translation (Fortran OpenACC, Fortran OpenMP, C++
-  CUDA, C++ Kokkos), and NVIDIA Nsight Systems (nsys) profile-guided
-  orchestration. Use when porting HPC applications to GPU. Do not use
-  for porting or optimizing 
+  flavor-specific translation (Fortran OpenACC, Fortran OpenMP,
+  Fortran do concurrent, Fortran CUDA (CUDA Fortran), C++ CUDA,
+  C++ Kokkos, C++ OpenACC, C++ OpenMP
+  offload, C++ standard parallelism), and NVIDIA Nsight Systems (nsys)
+  profile-guided orchestration. Use when porting HPC applications to
+  GPU. Do not use for porting or optimizing 
   individual standalone kernels.
 metadata:
   author: Ben Ryan <beryan@nvidia.com>
@@ -14,7 +16,7 @@ metadata:
     - David Appelhans <dappelhans@nvidia.com>
     - Yifei Wu <yifwu@nvidia.com>
     - Pranay Reddy Kommera <pkommera@nvidia.com>
-  version: "6.0.0"
+  version: "6.1.0"
   tags:
     - gpu
     - hpc
@@ -26,9 +28,11 @@ metadata:
     - openmp
     - cuda
     - kokkos
+    - stdpar
   languages:
     - fortran
     - cpp
+    - c
     - cuda
   domain: devtools
 compatibility: >-
@@ -72,11 +76,18 @@ flavors/{to_lang}/{framework}/
 |--------------------|-----------|-------------|-----------|
 | Fortran + OpenACC | `fortran` | `openacc` | `flavors/fortran/openacc/` |
 | Fortran + OpenMP | `fortran` | `openmp` | `flavors/fortran/openmp/` |
+| Fortran do concurrent | `fortran` | `stdpar` | `flavors/fortran/stdpar/` |
+| Fortran + CUDA Fortran | `fortran` | `cuda` | `flavors/fortran/cuda/` |
 | C/C++ + CUDA | `cpp` | `cuda` | `flavors/cpp/cuda/` |
 | C/C++ + Kokkos | `cpp` | `kokkos` | `flavors/cpp/kokkos/` |
+| C/C++ + OpenACC | `cpp` | `openacc` | `flavors/cpp/openacc/` |
+| C/C++ + OpenMP offload | `cpp` | `openmp` | `flavors/cpp/openmp/` |
+| C++ standard parallelism | `cpp` | `stdpar` | `flavors/cpp/stdpar/` |
 
 Read `flavors/{to_lang}/{framework}/manifest.json` for pack facts
-(compiler, status, supported modes). Names are not in the manifest —
+(compiler, status, supported modes; `supports_memory_mode: false`
+means the pack takes only the modes its `memory_note` names, never
+`separate`). Names are not in the manifest —
 they follow one convention:
 
 | Artifact | Framework | Language (Stage A only) |
@@ -92,9 +103,9 @@ is the translated CPU body. Inline mode's frozen CPU copy is
 Q7 may override it, so always read the framework guard from
 `config.json`, never construct it.
 
-All four framework packs are `complete`. If a stub flavor is added
-(`manifest.status: "stub"`), stop after the interview and tell the user
-it is not yet fully supported.
+Each pack's `manifest.status` says whether it is `complete`. If the
+chosen pack is a stub (`manifest.status: "stub"`), stop after the
+interview and tell the user it is not yet fully supported.
 
 Language-level docs (keyed on the language of the code you are
 editing):
@@ -117,8 +128,11 @@ source → CUDA C++), **also** resolve the **transition**:
 transitions/{from_lang}-to-{to_lang}.md
 ```
 
-Setup Q2 only accepts a pair whose transition file exists and is
-`complete`. Stage A names follow the language column of the table
+Setup Q2 offers a cross-language port only to C/C++ + CUDA and C/C++ +
+Kokkos, and only when the pair's transition file exists and is
+`complete`. A Fortran user who asks for "CUDA" has two targets, C/C++ +
+CUDA and Fortran + CUDA Fortran: follow Q2's ambiguity rule in
+`references/setup-guide.md`, which asks the user. Stage A names follow the language column of the table
 above (Fortran → C++: `cpp/`, `{function}_cpp`, `{function}_cpp_host`,
 `USE_CPP_TRANSLATION`).
 
@@ -263,7 +277,7 @@ orchestrators/           ← nsys workflow (orchestrator.md)
 subskills/               ← refactor, utilities, translate-function
 references/              ← setup, verification, feedback
 assets/                  ← config / progress templates
-  test-harness/          ← shipped source (compare_field), keyed on from_lang
+  test-harness/          ← shipped source (compare_field), keyed on from_lang + source_dialect
 scripts/                 ← gpu-check.sh, profile-check.sh
 ```
 
@@ -288,6 +302,9 @@ starting.
    scripts/gpu-check.sh {to_lang}-{framework}
    scripts/profile-check.sh {to_lang}-{framework}
    ```
+   A C project whose pack's `translation.md` has a section "C sources"
+   passes that section's C compiler (`nvc`) to `gpu-check.sh` as a second
+   argument (setup-guide.md, "GPU Environment Check").
 4. **Git repo**, **`.nsight-ai-port/`**, scripts, **env.sh**, baseline
 5. **Git commit** `.nsight-ai-port/`
 
@@ -452,12 +469,15 @@ On resume (`progress.json:status == "in_progress"`): read `config.json`
 and continue — do not re-interview. If the
 port already **completed**, the setup guide's "Start-of-Run
 Reconciliation" gate governs what happens next (add problem[s],
-start over, or inspect).
+start over, or inspect). A request to switch the memory mode of a
+port, under way or completed, takes neither route: it follows "A
+request to change the memory mode" in the same guide, which sends it
+to the pack's `flavors/{to_lang}/{framework}/build-integration.md`.
 
 **Schema-version check on resume.** There is **one** version number for
 the whole skill. It appears in this file's frontmatter (`metadata.version`) and in
 all three state templates, and every copy always carries the same value.
-The value is a quoted `"MAJOR.MINOR.PATCH"` string (for example `"6.0.0"`),
+The value is a quoted `"MAJOR.MINOR.PATCH"` string (for example `"6.1.0"`),
 never a bare number:
 
 | File | Template |
@@ -474,6 +494,11 @@ string — the project was started under a different skill version.
 disagree and in which direction, and **ask whether to proceed** before
 continuing. Do not silently migrate or overwrite a state file.
 
+If the user proceeds and `config.json` has no `source_dialect` (a
+project set up before 6.1.0, when every `cpp` tree was ported as C++),
+read it as `"cpp"` when `from_lang` is `cpp` and as `""` otherwise, and
+leave `config.json` as it is.
+
 When you change the shape of any state file, bump `metadata.version` in the
 frontmatter and `schema_version` in all three templates together. They
 are one version, not three.
@@ -481,7 +506,8 @@ are one version, not three.
 ## Shared vs Flavor Docs
 
 - **Shared:** setup, verification, nsys loop, subskill shells
-- **Language** (`flavors/{lang}/`): `nvtx.md`, `refactoring.md`
+- **Language** (`flavors/{lang}/`): `nvtx.md`, `refactoring.md`;
+  for C/C++ also `c-sources.md` (C projects)
 - **Framework pack:** `patterns.md`, `translation.md`,
   `device-utils.md`, plus a short `refactoring.md` addendum
 - **Transition:** `transitions/{from_lang}-to-{to_lang}.md`

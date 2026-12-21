@@ -58,6 +58,10 @@ both paths). Mixing gfortran on CPU and nvfortran on GPU breaks
 If the CPU path currently uses a different compiler, migrate CPU
 flags to the GPU vendor **before** adding `#ifdef` dispatch at call
 sites. Record the chosen compiler in `.nsight-ai-port/build_notes.txt`.
+The exception is a flavor pack whose `build-integration.md` keeps the
+project's own compiler on the CPU path and says how it avoids these
+breakages (a module and object tree per configuration, preprocessing on
+every compile line); follow that pack's build pattern instead.
 
 Once `#ifdef` appears in a `.f90` source, **every** Fortran compile line
 that touches that file needs preprocessing enabled — `-Mpreprocess` for
@@ -145,8 +149,9 @@ Exit code 0 does not mean the build did what you intended. After the
 first build of each configuration, confirm:
 
 ```bash
-# Which compiler actually ran, and did the guard reach it?
-make -n 2>&1 | grep -E 'nvcc|nvc\+\+|nvfortran|gfortran|g\+\+' | head
+# Which compiler actually ran (one count per compile or link command),
+# and did the guard reach it?
+make -n 2>&1 | sed 's/^.*&& //' | awk '{print $1}' | sed 's|.*/||' | grep -xE 'nvcc|nvcc_wrapper|nvc\+\+|nvc|nvfortran|gfortran|g\+\+|gcc' | sort | uniq -c
 make -n 2>&1 | grep -c -- -DUSE_{FRAMEWORK}    # expect > 0 on the GPU path
 
 # Did objects land in the configuration-specific tree?
@@ -186,15 +191,55 @@ Confirms the code compiles and the test passes.
 
 **When:** After numerical verification (Phase 4d).
 
+When the flavor pack's Phase 4d
+(`flavors/{to_lang}/{framework}/translation.md`) runs the sanitizer and
+then reads its output into one verdict (`SANITIZER PASSED`,
+`SANITIZER FOUND ERRORS` or `SANITIZER NOT RUN`), use that block as
+written there: it names the test binary's path in that pack's build
+layout and the options and environment variables its compiler's runtime
+needs. When the pack's Phase 4d gives no sanitizer command, or one
+without such a verdict, run this block instead, from the directory
+that holds the test binary:
+
 ```bash
 source .nsight-ai-port/env.sh && \
   USE_{FRAMEWORK}=1 bash .nsight-ai-port/build_correctness.sh
-compute-sanitizer ./test_{function}
+S=sanitizer_{function}.txt
+NVCOMPILER_ACC_POOL_ALLOC=0 compute-sanitizer --padding 64 \
+  ./test_{function} > "$S" 2>&1 || true
+if ! command -v compute-sanitizer >/dev/null 2>&1; then
+  echo "SANITIZER NOT RUN (not installed)"
+elif grep -qE '^========= Error: (Failed to initialize|Device not supported)' "$S"; then
+  echo "SANITIZER NOT RUN"
+elif grep -q '^========= ERROR SUMMARY: 0 errors' "$S"; then
+  echo "SANITIZER PASSED"
+else
+  echo "SANITIZER FOUND ERRORS"
+fi
 ```
 
-`compute-sanitizer` detects GPU memory errors (out-of-bounds,
-uninitialized reads, race conditions). If not available, skip
-this and use a regular test run.
+Read the verdict, never the sanitizer's exit code:
+
+- `SANITIZER PASSED`: the tool attached and found no error.
+- `SANITIZER FOUND ERRORS`: memory errors; `$S` lists each with its
+  `file:line`. Fix them before going on.
+- `SANITIZER NOT RUN`: the tool could not attach to the GPU. It still
+  runs the program, unchecked, and its closing `ERROR SUMMARY` counts
+  its own start-up errors, not memory errors. Append `sanitizer: not
+  run: <its first "Error:" line>` to `progress.json:notes` and rely on
+  the standalone test run. `SANITIZER NOT RUN (not installed)`: append
+  `sanitizer: not run: not installed` instead.
+
+A plain `compute-sanitizer ./test_{function}` is not enough on an
+NVIDIA HPC compiler build: on HPC SDK 25.7 the runtime's memory pool
+hid a planted overrun (`0 errors`) on `managed` builds, and a sanitizer
+that could not attach under WSL 2 ran the program unchecked and exited
+0. `NVCOMPILER_ACC_POOL_ALLOC=0` turns that pool off
+and `--padding 64` pads every allocation; `SANITIZER PASSED` still does
+not cover an access that lands inside another valid allocation. See the
+`compute-sanitizer-diagnose-cuda-bugs` skill's `references/toolchains.md`,
+section "memcheck reports 0 errors, data is still corrupted → memory
+pool".
 
 ### Dual-Path (Full Integration Verification)
 
@@ -224,7 +269,10 @@ Step 4: GPU Run
 Step 5: Standalone Test (sanitized)
   source .nsight-ai-port/env.sh && \
     USE_{FRAMEWORK}=1 bash .nsight-ai-port/build_correctness.sh
-  compute-sanitizer ./test_{function}
+  # then the pack's Phase 4d sanitizer block when it prints a
+  # SANITIZER verdict; otherwise the block in "Build + Standalone
+  # Test + Compute-Sanitizer" above. Passes on SANITIZER PASSED, or
+  # on SANITIZER NOT RUN once recorded in progress.json:notes.
 ```
 
 **Why five steps?**
@@ -250,7 +298,8 @@ Every standalone test executable's `main` / `program` unit must be in the
 **original** language — the language the project was written in before any
 translation. For a Fortran project ported to CUDA C++, every test
 executable is a Fortran program, in Stage A and Stage B alike. For a C++
-project, every test executable has a C++ `main`.
+project, every test executable has a C++ `main`; for a C project
+(`config.json:source_dialect` is `c`), a C `main`.
 
 This is not a style preference. The translated function is reached from the
 original code through an interop shim — a `bind(C)` interface, a
@@ -266,7 +315,8 @@ The rule follows directly:
 | Original language | Test `main` | Reference call | Candidate call |
 |---|---|---|---|
 | Fortran | Fortran `program` | the original directly (`use` its module) | via `bind(C)` interface — the production shim |
-| C/C++ | C++ `main` | the original directly | via `extern "C"` declaration |
+| C++ (`source_dialect: cpp`) | C++ `main` | the original directly | via the translated function's C++ header, the declaration production includes |
+| C (`source_dialect: c`) | C `main` | the original directly | via the translated function's header, which C includes (see [A C project](#a-c-project-source_dialect-c)) |
 
 Calling the reference **directly** is the other half of it. Because the
 harness is already in the original language, the reference needs no wrapper
@@ -276,7 +326,30 @@ itself disagree with the real call path.
 Build implication: the mixed-language link is driven from the original
 language's compiler (e.g. `nvfortran ... -c++libs` for a Fortran program
 linking C++ objects). Record that in `.nsight-ai-port/build_notes.txt` during build
-exploration.
+exploration. A C project whose pack has no C form is the exception: see
+the next section.
+
+### A C project (`source_dialect: c`)
+
+A C project's test `main` is C with every pack. A C++ `main` would
+compile and pass, but it does not exercise the C build the project
+ships: its C compiler, its C headers and the C linkage of every call.
+What the translated file is depends on the pack's
+`flavors/cpp/{framework}/translation.md`:
+
+- **It has a section "C sources".** The pack has a C form: the
+  translated file is C as well. That section, and the section "C
+  sources" of the pack's `build-integration.md`, give the file names,
+  the compiler and the driver that links.
+- **It has none.** The pack has no C form: its translated file stays
+  C++, behind a header that C code can include, and every other file
+  of the port is C, built by a C rule that carries the guard.
+
+Both cases follow
+[flavors/cpp/c-sources.md](../flavors/cpp/c-sources.md): the C99 rules,
+the C form of each C++ construct in a pack's snippets, the C harness
+contract, and, for the second case, the header, the C build rule and
+the link.
 
 ## GPU Execution Marker
 
@@ -296,7 +369,8 @@ subroutine compute_kernel_gpu(args)
 ```
 
 The C/C++ form is the same shape with a function-local
-`static bool marker_printed = false;`.
+`static bool marker_printed = false;` (in C,
+`static int marker_printed = 0;`).
 
 Where the body lives decides whether a guard is needed:
 
@@ -432,7 +506,9 @@ field into one number, and it fails in both directions:
 
 Compare the **field**, not a scalar summary of it. Global integrals are
 still worth printing as diagnostics — a conservation check is meaningful
-on its own terms — but they never gate.
+on its own terms — but they never gate. The one exception is a program
+whose only output is scalars; see
+[Scalar checks](#scalar-checks-relative-tolerance-does-not-fit-every-quantity).
 
 ### The metric: weighted mean absolute difference
 
@@ -456,13 +532,15 @@ The skill ships one compiled, self-tested implementation per language under
 `assets/test-harness/`. Copy it in and call it — do not hand-write the
 metric into a test, and do not paste it into a document. Which file you
 copy is decided by `config.json:from_lang`, the **original** language,
-because that is the language every test `main` is written in. It is never
-decided by the target language or the framework:
+and for `cpp` by `source_dialect`, because that is the language every
+test `main` is written in. It is never decided by the target language or
+the framework:
 
-| `from_lang` | File to copy |
-|---|---|
-| `fortran` | `assets/test-harness/compare_field.f90` (module `nsight_port_compare`) |
-| `cpp` | `assets/test-harness/compare_field.hpp` (namespace `nsight_ai_port`) |
+| `from_lang` | `source_dialect` | File to copy |
+|---|---|---|
+| `fortran` | `""` | `assets/test-harness/compare_field.f90` (module `nsight_port_compare`) |
+| `cpp` | `cpp` | `assets/test-harness/compare_field.hpp` (namespace `nsight_ai_port`) |
+| `cpp` | `c` | `assets/test-harness/compare_field.h` (C99, every name prefixed `nsight_ai_port_`) |
 
 #### One copy per port, at the source root
 
@@ -490,9 +568,9 @@ build compiles all Fortran into one shared module directory
 (`-module ${MODDIR} -I${MODDIR}`). N copies therefore means N compiles
 writing the same `nsight_port_compare.mod` into one directory: a race
 under `make -j`, and last-writer-wins if the copies ever drift apart.
-One copy has neither problem. The C++ header is header-only, so it
-carries no link or module hazard — but N copies of it can still drift,
-which is reason enough.
+One copy has neither problem. The C++ and C headers are header-only,
+so they carry no link or module hazard — but N copies of one can still
+drift, which is reason enough.
 
 Three consequences:
 
@@ -503,10 +581,16 @@ Three consequences:
 - **The Fortran harness is compiled once.** One object, linked by every
   test; the tests resolve the module through the `-I${MODDIR}` already
   on their compile line. Do not add a per-test copy of that rule.
-- **The C++ harness is not compiled at all.** It is header-only, so a
-  test needs only its directory on the include path.
+- **The C++ and C harnesses are not compiled at all.** Each is
+  header-only, so a test needs only its directory on the include path.
+  The C header calls no math-library function, so it adds no `-lm` to
+  the test's link.
 
-Both harnesses expose the same three-call contract:
+All three harnesses expose the same three-call contract. The C header
+spells each call with the prefix `nsight_ai_port_`, takes the element
+size (`sizeof(double)`) in `tolerances_for`, has one `compare_field` per
+element type (`_f64`, `_f32`), and passes the tolerances and the result
+by pointer; it prints the same lines as the C++ header:
 
 | Call | What it does |
 |---|---|
@@ -522,7 +606,7 @@ The gate `report_and_gate` applies:
 1. a shape disagreement between candidate, reference or weights fails
    unconditionally, and no metric is computed — it is a bug in the test,
    not a numerical result. Only the Fortran harness can check this; the
-   C++ one is passed an explicit element count;
+   C++ and C ones are passed an explicit element count;
 2. any non-finite value in either field fails unconditionally;
 3. `wmad > WMAD_TOL` fails — this is the gate and is not discretionary;
 4. `n_exceed > 0` fails **when `MAX_REL_CHECK` is on** — this one is
@@ -611,6 +695,18 @@ same-signed contributions, or a difference of things that nearly cancel?*
 This is also a reason to prefer the field comparison above over any scalar.
 `compare_field` sidesteps the question entirely — it never forms the
 cancelling scalar in the first place.
+
+**A program whose only output is scalars.** Its run script has nothing
+else to gate on, so it gates on every scalar the program prints: counts
+exactly, the rest by the table above. This is the one place a reported
+integral gates, and it adds to the field gate rather than replacing it:
+each ported function's standalone test still compares its output field
+with `compare_field`. Put an integral in its row with the one-line
+judgement above. The sum of a mixed-sign field with a near-zero mean,
+such as `sum(u)` over a full wave, is a cancellation: gate it absolutely,
+at `~ eps * n * peak|u| * modest_safety_factor` for a sum of `n` terms.
+The run-script pattern is in
+[setup-guide.md](setup-guide.md#run-script-pattern).
 
 ### When cell-wise comparison is the wrong question
 

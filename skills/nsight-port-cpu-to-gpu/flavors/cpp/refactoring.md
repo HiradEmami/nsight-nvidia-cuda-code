@@ -47,12 +47,30 @@ with code that cannot run on a GPU or cannot be tested in isolation:
    orchestrator; the kernel/wrapper receives raw `.data()` pointers.
    See "Decoupled GPU Entry Point" below.
 
+7. **Target defined next to `main()`.** The target is defined in the
+   same `.cpp` as `main()`, with no header, so a standalone test cannot
+   link it without a second `main()`. Leave the target, and the
+   helpers it calls, in their file; that keeps the plan's `file` and the
+   `function:{file}:{function}` NVTX range valid. Then:
+   - Move `main()`, and anything only `main()` uses, into a new
+     `{parent}/main.cpp` (`{parent}/{source}_main.cpp` if `main.cpp`
+     exists).
+   - Create `{parent}/{source}.hpp` (`#pragma once`) declaring the
+     target and every function of `{source}.cpp` that `main()` or a
+     test calls; include it from both `.cpp` files.
+   - Add the new `.cpp` to the build next to the original.
+
+   In a C project (`config.json:source_dialect` is `c`) the new files
+   are `{parent}/main.c` (`{parent}/{source}_main.c` if `main.c`
+   exists) and `{parent}/{source}.h`.
+
 ## Refactoring Rules
 
 **DO:**
 - Make structural changes only (move code, change signatures)
 - Keep the same program behavior — outputs must not change
-- Use standard C++ (no GPU framework syntax)
+- Use standard C++ (no GPU framework syntax); standard C in a C
+  project
 - Keep extracted GPU-target signatures as **flat pointers +
   scalars** so a later GPU wrapper can be declared without
   framework types in the host header (CUDA addendum: plain C++
@@ -80,11 +98,15 @@ For each task in `porting_plan.json["refactor_tasks"]`:
 4. **Run build verification** (build script must pass).
 5. **Run test verification** (run script must pass — behavior
    unchanged).
-6. **Git commit:**
+6. **Git commit**, staged by path: name every file this task changed or
+   created (sources, headers, the build file when step 3 added a
+   source to it), never `-A`, which would also commit untracked build
+   output and `run_stdout.txt`:
    ```bash
-   git add -A
+   git add -- src/physics/solver.cpp src/physics/solver.hpp src/physics/flux.cpp Makefile
    git commit -m "refactor: extract {new_func} from {old_func}"
    ```
+   with this task's files in place of the four shown.
 7. **Update the plan** if new functions were created:
    - **Orchestration + compute extraction** (cases 1–3): add the
      extracted compute function to `functions[]` if it is now the
@@ -94,6 +116,8 @@ For each task in `porting_plan.json["refactor_tasks"]`:
      caller remains in `functions[]`.
    - **Callability/class extraction** (case 5): add extracted free
      functions to `functions[]` if they are GPU targets.
+   - **Target next to `main()`** (case 7): nothing changes in the plan;
+     the target keeps its `file`.
    - **Decoupling extraction** (case 6): add the flat-argument GPU
      entry point to `functions[]`. The rich-type wrapper is NOT a
      translation target — it dispatches at the call site during
@@ -154,7 +178,8 @@ void compute_interaction_gpu(const double* dx, const double* h,
 `include_guard` and `_{framework}` suffix. See the framework
 `refactoring.md` addendum for a copy-paste snippet. Passing
 `.data()` passes the underlying buffer by pointer. The `_gpu`
-name above is a placeholder (`_cuda` or `_kokkos`).
+name above is a placeholder for the active pack's `_{framework}`
+suffix.
 
 ## Strided Block Refactor (Separated Loop Dimensions)
 
@@ -227,7 +252,9 @@ provide meaningful additional GPU parallelism.
 | CPU (default) | 1 | Original loop structure preserved |
 | GPU translation | > 1 | Fuses outer/inner dims onto the kernel grid |
 
-Existing call sites need no changes when `stride` defaults to `1`.
+Existing call sites need no changes when `stride` defaults to `1`. C
+has no default arguments: in a C project, add `stride` without one and
+pass `1` at every existing call site.
 
 ## Example: Extract Compute Kernel
 

@@ -22,7 +22,10 @@ structure needed to plan a port.
 ## NVTX in C++ — header-only `nvtx3` (preferred)
 
 Modern CUDA ships the header-only **NVTX v3 C++ API**. It needs no
-extra link library — just an include — and gives RAII scoped ranges:
+extra link library and gives RAII scoped ranges. It does need the
+compiler to find `nvtx3/nvtx3.hpp`: `nvcc` searches the CUDA include
+directory itself, but `g++`, and `nvc++` on HPC SDK 25.7, do not (see
+[Finding the NVTX 3 headers](#finding-the-nvtx-3-headers)).
 
 ```cpp
 #include <nvtx3/nvtx3.hpp>
@@ -38,8 +41,65 @@ For a one-off named range use the macro form:
 NVTX3_FUNC_RANGE();                  // range named after the function
 ```
 
-Prefer the header-only C++ API. Only fall back to the C API + explicit
-link library if `nvtx3/nvtx3.hpp` is unavailable.
+Prefer the header-only C++ API in C++ files. A C file uses the C API
+of the same header-only NVTX 3, `nvtx3/nvToolsExt.h`
+([C sources](#c-sources-configjsonsource_dialect-is-c)). Neither needs a
+link library;
+[Linking](#linking-only-if-not-using-the-header-only-api) applies only
+to an NVTX that is not the header-only `nvtx3`.
+
+### Finding the NVTX 3 headers
+
+Before the first NVTX edit, probe each compiler the port will use. Set
+`COMPILERS` to the project's CPU compiler and the GPU path's compiler
+(`nvc++` or `nvcc`); the line below is the `g++` + `nvc++` case:
+
+```bash
+COMPILERS="g++ nvc++"
+printf '#include <nvtx3/nvtx3.hpp>\nint main() {}\n' > /tmp/nvtx_probe.cpp
+for c in $COMPILERS; do
+  if ! command -v "$c" >/dev/null 2>&1; then
+    echo "$c: PROBE ERROR: compiler not found"; continue
+  fi
+  if out=$("$c" ${NSIGHT_AI_PORT_NVTX_INC:+-I"$NSIGHT_AI_PORT_NVTX_INC"} \
+             -c /tmp/nvtx_probe.cpp -o /dev/null 2>&1); then
+    echo "$c: found"
+  elif printf '%s\n' "$out" | grep -q 'nvtx3/nvtx3.hpp'; then
+    echo "$c: needs -I"
+  else
+    echo "$c: PROBE ERROR:"; printf '%s\n' "$out"
+  fi
+done
+```
+
+Each compiler prints one line. `found`: it reaches the header.
+`needs -I`: it ran and could not open the header. `PROBE ERROR`: the
+probe itself failed (compiler missing, command rejected); fix that and
+probe again before reading the answer.
+
+If any prints `needs -I`, find the directory that holds
+`nvtx3/nvtx3.hpp` next to the GPU compiler's CUDA headers:
+
+```bash
+GPU_BIN=$(dirname "$(command -v nvc++ || command -v nvcc)")
+for d in "$GPU_BIN"/../../cuda/*/include "$GPU_BIN"/../include; do
+  if [ -f "$d/nvtx3/nvtx3.hpp" ]; then (cd "$d" && pwd); break; fi
+done
+```
+
+Record the printed directory once, as a static path in
+`.nsight-ai-port/env.sh`:
+
+```bash
+export NSIGHT_AI_PORT_NVTX_INC="<the printed directory>"
+```
+
+then `source .nsight-ai-port/env.sh` and run the probe again: every
+compiler must now print `found`. Add `-I$NSIGHT_AI_PORT_NVTX_INC` to
+the compile flags of both build paths (`$(NSIGHT_AI_PORT_NVTX_INC)` in Make,
+`$ENV{NSIGHT_AI_PORT_NVTX_INC}` in CMake), only when it is set. The
+build patterns of the C/C++ packs built by `nvc++` already carry that line. If no
+directory prints, use the C API fallback below.
 
 ### Manual push/pop (C API fallback)
 
@@ -61,6 +121,44 @@ struct NvtxRange {
 #define ACC_RANGE(name) NvtxRange acc_range__##__LINE__(name)
 ```
 
+### C sources (`config.json:source_dialect` is `c`)
+
+A C file can use neither the C++ API nor the RAII helper above. It uses
+the C API of the same header-only NVTX 3: `#include
+<nvtx3/nvToolsExt.h>`, `nvtxRangePushA("<name>")` to open a range and
+`nvtxRangePop()` to close it, before every `return` inside the range
+and at its end. It needs no link library: on HPC SDK 25.7 a C program
+built with this API by `gcc` and by `nvc`, with no NVTX library on the
+link line, built and ran. Every C++ example in this file, above and
+below, takes this form
+(`nvtx3::scoped_range it{"iter:timestep"};` becomes
+`nvtxRangePushA("iter:timestep");` with its `nvtxRangePop();` where the
+C++ scope ends). The probe, for a C project, with `COMPILERS` set to
+the project's C compiler and the GPU path's (the line below is the
+`gcc` + `nvc` case):
+
+```bash
+COMPILERS="gcc nvc"
+printf '#include <nvtx3/nvToolsExt.h>\nint main(void) { return 0; }\n' > /tmp/nvtx_probe.c
+for c in $COMPILERS; do
+  if ! command -v "$c" >/dev/null 2>&1; then
+    echo "$c: PROBE ERROR: compiler not found"; continue
+  fi
+  if out=$("$c" ${NSIGHT_AI_PORT_NVTX_INC:+-I"$NSIGHT_AI_PORT_NVTX_INC"} \
+             -c /tmp/nvtx_probe.c -o /dev/null 2>&1); then
+    echo "$c: found"
+  elif printf '%s\n' "$out" | grep -q 'nvtx3/nvToolsExt.h'; then
+    echo "$c: needs -I"
+  else
+    echo "$c: PROBE ERROR:"; printf '%s\n' "$out"
+  fi
+done
+```
+
+Its answers mean what they mean for the C++ probe, and `needs -I` is
+handled the same way: the directory search above finds
+`nvtx3/nvtx3.hpp`, and `nvtx3/nvToolsExt.h` sits beside it.
+
 ### Linking (only if NOT using the header-only API)
 
 CUDA 13+ / recent HPC SDK builds often **omit** `libnvToolsExt`.
@@ -71,12 +169,26 @@ append `|| true`** to `-print-file-name` (it may exit non-zero under
 
 ```bash
 CXX_COMP="${CXX:-g++}"
+# Search the directory above nvcc's bin, then one level higher unless that
+# is "/". "|| true": find exits 1 on any unreadable directory, which under
+# set -e and pipefail would end the script here.
+find_sdk_lib() {   # find_sdk_lib <compiler-bin-dir> <library-file-name>
+  local up1 up2 hit
+  up1=$(cd "$1/.." 2>/dev/null && pwd) || return 0
+  hit=$(find "$up1" -maxdepth 6 -name "$2" \( -type f -o -type l \) 2>/dev/null | head -1 || true)
+  up2=$(dirname "$up1")
+  if [ -z "$hit" ] && [ "$up2" != / ]; then
+    hit=$(find "$up2" -maxdepth 6 -name "$2" \( -type f -o -type l \) 2>/dev/null | head -1 || true)
+  fi
+  printf '%s\n' "$hit"
+}
 NVTX_LINK=-lnvtx3interop
 NVTX_LIB=$("$CXX_COMP" -print-file-name=libnvtx3interop.so 2>/dev/null || true)
 if [ ! -f "$NVTX_LIB" ]; then
   NVCC_PATH=$(command -v nvcc || true)
-  SDK_ROOT="${NVCC_PATH%/bin/nvcc}"
-  NVTX_LIB=$(find "$SDK_ROOT" -name libnvtx3interop.so -type f 2>/dev/null | head -1)
+  if [ -n "$NVCC_PATH" ]; then
+    NVTX_LIB=$(find_sdk_lib "$(dirname "$NVCC_PATH")" libnvtx3interop.so)
+  fi
 fi
 if [ ! -f "$NVTX_LIB" ]; then
   echo "libnvtx3interop.so not found; try -lnvToolsExt" >&2

@@ -16,6 +16,21 @@ a *completed* project that the user invokes again (e.g. to port a new
 problem) — is the composable path. Handle it explicitly so a new run
 never clobbers or is confused by the finished one.
 
+### A request to change the memory mode
+
+Before the table's action, in any state with a `config.json`: when the
+user asks to switch the port's memory mode (for example "switch this
+port to managed memory"), that request is the whole run. Read
+`to_lang` and `framework` from `config.json` and follow the section
+"Changing the memory mode" of
+`flavors/{to_lang}/{framework}/build-integration.md`: it says which
+state changes and which runs prove the new mode. No interview,
+reconciliation choice or archive happens, and `progress.json:status`
+stays as it is. When that file has no such section, the pack has no
+procedure for switching a port: tell the user, and offer **(b) Start
+over** below with the new mode, which re-asks Q8 in the full
+interview.
+
 ### Completed project → reconcile
 
 When `status: "completed"`, offer three choices. Under
@@ -37,7 +52,7 @@ otherwise ask the user:
   `progress.json` / `history/` and stop.
 
 The scoped mini-interview reuses the existing `from_lang` /
-`to_lang` / `framework`, `memory_mode`, `translation_mode`,
+`source_dialect` / `to_lang` / `framework`, `memory_mode`, `translation_mode`,
 `include_guard`, and correctness scripts. Only the performance
 workload(s) are re-asked. Do **not** re-run the full interview for
 **(a)**. 
@@ -63,8 +78,22 @@ the nested pack `flavors/{lang}/{framework}/manifest.json` (looked
 up by `manifest.id`, e.g. `fortran-openacc`). If anything is missing
 or the GPU is not accessible, report the failure and stop.
 
+**A C project** (`source_dialect: c`) whose pack's `translation.md` has
+a section "C sources" compiles its GPU code with the C compiler that
+the pack's `build-integration.md` section "C sources" names. Pass that
+compiler as the second argument, and it is checked in place of the
+manifest's:
+
+```bash
+scripts/gpu-check.sh ${to_lang}-${framework} nvc
+```
+
+A C project whose pack has no such section runs the check as written:
+the manifest's compiler builds its translated file.
+
 Record in `.nsight-ai-port/config.json:gpu_environment`:
-- `compiler_path`: output of `which <compiler>` from manifest
+- `compiler_path`: output of `which <compiler>` for the compiler the
+  check ran on (the manifest's, or the one passed as the second argument)
 - `compute_capability`: from `nvidia-smi --query-gpu=compute_cap`
 - `cuda_version`: from `nvidia-smi` driver output
 
@@ -160,38 +189,112 @@ comparison harness the port copies in — `{source_dir}/{framework}/test/`
 — so answer with the root of the source tree being ported rather than a
 subdirectory inside it.
 
-### Q1b: Detect source language → `from_lang`
+### Q1b: Detect source language → `from_lang`, `source_dialect`
 
 Do NOT ask this — **auto-detect** it from the source tree, then
 confirm with the user. Count source files by extension under
 `source_dir`:
 
 ```bash
-# Fortran: .f90 .F90 .f .F .f95 .F95 ;  C/C++: .cpp .cc .cxx .C .c++ .c
+# Fortran:       .f90 .F90 .f .F .for .FOR .ftn .FTN .fpp .FPP
+#                .f95 .F95 .f03 .F03 .f08 .F08
+# C sources:     .c
+# C++ sources:   .cpp .cc .cxx .C .c++
+# C++ headers:   .hpp .hh .hxx .h++
+# Shared header: .h  — Fortran sources `#include` these too, so count
+#                it as C/C++ only when the tree has no Fortran sources.
 ```
 
-Set `from_lang` to the dominant language (`fortran` or `cpp`) and
-confirm: "I detected this is a **{from_lang}** codebase — correct?"
-If the user overrides, use their value.
+C sources, C++ sources and both kinds of header all count toward
+C/C++. C++ headers count too: a header-only or template-heavy C++
+tree has few `.cpp` files and would otherwise lose to a handful of
+Fortran sources.
+
+Set `from_lang` to the dominant language (`fortran` or `cpp`). When it
+is `cpp`, also set `source_dialect`: `c` when the tree has at least one
+`.c` file and no C++ source or C++ header; `cpp` otherwise, a tree with
+both C and C++ sources included. `.h` files never decide the dialect.
+When `from_lang` is `fortran`, `source_dialect` keeps the template's
+empty value, `""`.
+
+Confirm with both counts, so a mixed tree is visible to the user:
+"I counted **{n_fortran}** Fortran and **{n_cpp}** C/C++ files, so I
+am treating this as a **{from_lang}** codebase — correct?" When
+`from_lang` is `cpp`, the same question names the dialect: "I counted
+**{n_fortran}** Fortran and **{n_cpp}** C/C++ files ({n_c} `.c`,
+{n_cxx} C++ sources and headers), so I am treating this as a **C**
+codebase — correct?", with **C++** in place of **C** when
+`source_dialect` is `cpp`. If the user overrides either value, use
+theirs.
+
+A C codebase (`source_dialect: c`) is ported with `from_lang` and
+`to_lang` both `cpp`; its standalone tests, and with some targets its
+translated files, are C. See
+[A C project](verification-guide.md#a-c-project-source_dialect-c).
 
 ### Q2: GPU porting target → `to_lang`, `framework`
 
-Offer only the targets whose `to_lang` equals `from_lang`, or for
-which `transitions/{from_lang}-to-{to_lang}.md` exists with
-frontmatter `status: complete`. This is the only supported-pair
-check; later stages assume it passed. (Today: a Fortran codebase
-sees all four; a C++ codebase sees only (b) and (c).)
+Offer a target when its `to_lang` equals `from_lang`. Offer a
+cross-language target (`to_lang` differs from `from_lang`) only when it
+is C/C++ + CUDA or C/C++ + Kokkos and
+`transitions/{from_lang}-to-{to_lang}.md` exists with frontmatter
+`status: complete`; a cross-language port never goes to any other
+C/C++ target (a directive or standard parallelism target).
+This is the only supported-pair check; later stages assume it passed.
+So a Fortran codebase sees every choice whose `to_lang` is `fortran`
+in the table below (a, d, h, i), plus (b) and (c); a C/C++ codebase
+sees every choice whose `to_lang` is `cpp`.
+
+Each choice names the language the GPU code ends up in. Show that part
+of each line as written.
 
 > "What GPU target should I port to? Pick one:"
 >
-> **a) Fortran + OpenACC** — nvfortran `-acc`; directives in
-> sibling `openacc/` directories.
-> **b) C/C++ + Kokkos** — Kokkos 4 views/functors in sibling
-> `kokkos/` directories; `nvcc_wrapper`/`nvc++`, C++17.
-> **c) C/C++ + CUDA** — CUDA `.cu` kernels in sibling `cuda/`
-> directories; `nvcc`, C++17.
-> **d) Fortran + OpenMP offload** — nvfortran `-mp=gpu`;
-> `!$omp target` directives in sibling `openmp/` directories.
+> **a) Fortran + OpenACC** — GPU code stays in Fortran: nvfortran
+> `-acc`; directives in sibling `openacc/` directories.
+> **b) C/C++ + Kokkos** — GPU code in C++: Kokkos 4 views/functors in
+> sibling `kokkos/` directories; `nvcc_wrapper`/`nvc++`, C++17.
+> **c) C/C++ + CUDA** — GPU code in C++: CUDA C++ `.cu` kernels in
+> sibling `cuda/` directories; `nvcc`, C++17. For a Fortran codebase
+> this is a translation of each procedure to C++ first.
+> **d) Fortran + OpenMP offload** — GPU code stays in Fortran:
+> nvfortran `-mp=gpu`; `!$omp target` directives in sibling `openmp/`
+> directories.
+> **e) C/C++ + OpenACC** — GPU code in C++: nvc++ `-acc=gpu`;
+> `#pragma acc` directives in sibling `openacc/` directories, C++17.
+> **f) C/C++ + OpenMP offload** — GPU code in C++: nvc++ `-mp=gpu`;
+> `#pragma omp target` directives in sibling `openmp/` directories,
+> C++17.
+> **g) C++ standard parallelism** — GPU code in C++: nvc++
+> `-stdpar=gpu`; ISO C++ parallel algorithms
+> (`std::execution::par_unseq`) in sibling `stdpar/` directories,
+> C++20; managed or unified memory only.
+> **h) Fortran `do concurrent`** — GPU code stays in Fortran:
+> nvfortran `-stdpar=gpu`; ISO Fortran `do concurrent` loops in
+> sibling `stdpar/` directories; managed or unified memory only.
+> **i) Fortran + CUDA Fortran** — GPU code stays in Fortran:
+> nvfortran `-cuda`; `attributes(global)` kernels written in Fortran,
+> launched with `<<<grid, block>>>`, in `.cuf` files in sibling
+> `cuda/` directories; separate or managed memory.
+
+**A C codebase** (`source_dialect: c`). Before showing the C/C++
+choices, open `flavors/cpp/{framework}/translation.md` of each. Where it
+has a section "C sources", that choice's GPU code stays in C: show its
+line with "GPU code in C", `nvc` in place of `nvc++`, and no C++
+standard. Show every other C/C++ choice as written, ending in "(a C++
+file that your C code calls through `extern "C"`)".
+
+**"CUDA" from a Fortran codebase.** When `from_lang` is `fortran` and
+the user asks for CUDA without saying which language the kernels are
+written in ("port it to CUDA", "use CUDA"), two choices match: (c),
+kernels in C++, and (i), kernels in Fortran. Do not choose for the
+user. Ask which one, naming both with the language each kernel ends up
+in, for example: "CUDA can be written in two languages here: (c) C/C++
++ CUDA translates each procedure to C++ and writes `.cu` kernels; (i)
+Fortran + CUDA Fortran keeps everything in Fortran and writes
+`attributes(global)` kernels in `.cuf` files. Which one?" Wait for the
+answer before writing `config.json`. "CUDA Fortran", "CUDA in Fortran"
+or `.cuf` means (i); "CUDA C++", "CUDA C" or `.cu` means (c).
 
 | Choice | `to_lang` | `framework` |
 |--------|-----------|-------------|
@@ -199,15 +302,19 @@ sees all four; a C++ codebase sees only (b) and (c).)
 | (b) | `cpp` | `kokkos` |
 | (c) | `cpp` | `cuda` |
 | (d) | `fortran` | `openmp` |
+| (e) | `cpp` | `openacc` |
+| (f) | `cpp` | `openmp` |
+| (g) | `cpp` | `stdpar` |
+| (h) | `fortran` | `stdpar` |
+| (i) | `fortran` | `cuda` |
 
 `from_lang` comes from Q1b; `to_lang` + `framework` come from the
 choice above. Write all three to `config.json`.
 
 After the user chooses, read
-`flavors/{to_lang}/{framework}/manifest.json`. All four framework
-targets are `"status": "complete"` today. If a flavor is marked
-`"status": "stub"`, stop and tell the user it is not yet fully
-supported — do not proceed.
+`flavors/{to_lang}/{framework}/manifest.json`. If it has
+`"status": "stub"`, stop and tell the user this target is not yet
+fully supported — do not proceed.
 
 Set `include_guard` to `USE_{FRAMEWORK}` (upper-cased `framework`)
 unless overridden in Q7.
@@ -383,7 +490,15 @@ correctness configurations need two different *builds*, and every later
 round pays that cost. Promoting it to a command-line argument or
 environment variable lets one build serve both — a small refactor at setup
 that removes a recurring tax. Propose it when you find a compile-time
-size.
+size, and record the user's answer in the problem's `notes`. The
+change itself waits until the interview is over and the correctness
+scripts (Q6) and their gold (see "Golden references" below) exist; it
+is made before the [Baseline Test](#baseline-test), in this order:
+capture the golden reference from the untouched program first; then
+make the change, with the shipped value as the default, so a run
+without the new setting behaves as before; re-run the correctness gate
+against that gold; then commit the change on its own, staged by path
+(`git commit -m "setup: make <size> a runtime setting"`).
 
 Record the measured wall time in `notes` either way. Round 0
 re-checks profileability (see
@@ -455,10 +570,20 @@ Default: `USE_{FRAMEWORK}` (e.g. `USE_OPENACC`, `USE_CUDA`).
 
 ### Q8: Memory mode → `memory_mode`
 
-Ask only when the flavor manifest has `"supports_memory_mode": true`
-(fortran-openacc, fortran-openmp, cpp-kokkos, and cpp-cuda today).
-Otherwise set
-`"separate"` and skip the question.
+Read `supports_memory_mode` in the flavor manifest:
+
+- `true`: ask the question below.
+- `false`: the pack runs in `managed` or `unified` memory only, never
+  in `separate`; its manifest's `memory_note` says so. Ask the question
+  below without choice 2 (Explicit), and quote the `memory_note`. When
+  the user asks for `separate` (choice 2, explicit copies, or
+  `memory_mode: separate` in an existing `config.json`), record
+  nothing: tell the user that the target (the manifest's
+  `display_name`) needs managed or unified memory, quoting the
+  `memory_note`, and stop for their decision: `managed`,
+  `unified` (hardware-coherent or HMM platforms only), or a different
+  target that supports `separate` (back to Q2). The guidance on
+  choosing `separate` below does not apply to such a pack.
 
 > "How should GPU memory be managed?"
 >
@@ -467,42 +592,89 @@ Otherwise set
 >    allocator, and the CUDA runtime migrates pages on demand; you
 >    add no explicit copies. Runs on **any** CUDA GPU, discrete
 >    included. OpenACC: `-gpu=mem:managed`. OpenMP:
->    `-gpu=mem:managed` + `!$omp requires
->    unified_shared_memory`. Kokkos: `Kokkos::SharedSpace`
+>    `-gpu=mem:managed`, compute directives only and no `requires`
+>    directive. Kokkos: `Kokkos::SharedSpace`
 >    Views (Kokkos 4). CUDA: `cudaMallocManaged` (no
->    `cudaMemcpy`). Requires rewriting allocation sites — in a
->    mixed-language build that means the **caller's** allocations
+>    `cudaMemcpy`). Requires
+>    rewriting allocation sites — in a mixed-language build that means the **caller's** allocations
 >    too (e.g. a Fortran `cudaMallocManaged` + `c_f_pointer`
->    shim), not just the translated kernels.
+>    shim), not just the translated kernels. Standard parallelism
+>    (stdpar) rewrites no allocation site: `-gpu=mem:managed`, and
+>    every array the GPU touches must be allocated by code the NVHPC
+>    compiler built with managed memory in effect; the pack's
+>    `patterns.md` lists which storage that covers in its language
+>    (data allocated by another compiler never is). CUDA Fortran
+>    rewrites no allocation site either: `-cuda -gpu=mem:managed`
+>    makes every allocatable array of the GPU build managed; an array
+>    that is not allocatable where the translated procedure is called
+>    (fixed-size, automatic, pointer, or a dummy that is not
+>    `allocatable`) is copied on each call.
 > 2. **Explicit** — Discrete GPU memory. You control
 >    data movement explicitly, hoisted to the widest stable
 >    scope (never per-kernel on hot paths). OpenACC: `!$acc
 >    data` / `copyin` / `copyout`. OpenMP: `!$omp target data`
 >    / `map(to:)` / `map(from:)`. Kokkos: device Views + host
 >    mirror + `deep_copy`. CUDA: `cudaMalloc` + `cudaMemcpy`.
+>    CUDA Fortran: `device` arrays, copied by array assignment
+>    (`u_d = u`).
 > 3. **Unified** — Hardware-coherent memory (e.g. GH200, or HMM
 >    on supported platforms). Ordinary host allocations are
 >    already device-accessible, so **no** allocator changes and
 >    no explicit copies. Correct only where the hardware
 >    provides coherence — on a discrete GPU without it, choose
 >    `managed` instead. OpenACC: `-gpu=mem:unified`. OpenMP:
->    `-gpu=mem:unified` + `!$omp requires
->    unified_shared_memory`. Kokkos: non-owning unmanaged Views
+>    `-gpu=mem:unified`. Kokkos: non-owning unmanaged Views
 >    over host pointers. CUDA: pass host pointers directly to
->    kernels.
+>    kernels. Standard parallelism (stdpar): `-gpu=mem:unified`.
+>    CUDA Fortran: `-cuda -gpu=mem:unified`.
 
 The three modes differ in **who provides coherence**: you
 (`separate`), the CUDA runtime through a managed allocator
 (`managed`), or the hardware (`unified`). Only `unified` depends
 on the platform; `managed` is portable but obliges you to change
-every allocation that a kernel touches.
+every allocation that a kernel touches, except in the packs choice 1
+says rewrite no allocation site.
+
+When the manifest's `memory_note` says a mode was not verified, show
+the choice anyway and say so next to it, quoting the `memory_note`; if
+the user picks it, record it like any other choice. A pack whose
+`memory_note` says nothing of the kind changes nothing here.
 
 Map the choice to `memory_mode`:
 - 1 → `"managed"`
 - 2 → `"separate"`
 - 3 → `"unified"`
 
-Default: `"managed"`.
+Default: `"managed"`. When the platform check below prints `No`, the
+default is the choice that check recommends instead; where it
+recommends no mode there is no default, and the user chooses.
+
+**Check the platform first** when the manifest's `compiler` is an NVIDIA
+HPC compiler (`nvc`, `nvc++` or `nvfortran`), before recommending:
+
+```bash
+nvaccelinfo | grep 'Concurrent Managed Memory'
+```
+
+- It prints `No`: tell the user, before the question, that on this
+  platform the host and the GPU cannot use managed memory at the same
+  time, so in `managed` mode every GPU region or kernel call pays a
+  fixed cost. Measured with HPC SDK 25.7 under WSL 2 (a platform that
+  prints `No`), on the 1-D advection fixtures at 32768 cells and 32768
+  steps: the `managed` ports took 113 to 264 s, against 1.2 to 3.3 s
+  for the CPU build. Then, if the manifest has
+  `supports_memory_mode: true`, recommend `separate`: ask the question
+  with "(recommended)" on choice 2 instead of choice 1. If it has
+  `supports_memory_mode: false`, recommend no mode: ask without
+  "(recommended)" and give the user the three choices the pack's
+  `patterns.md`, section "Calls inside a loop", lists for `No` (accept
+  the cost in `managed`, `unified` on a platform that supports it, or a
+  different target that has a `separate` mode).
+- It prints `Yes`, prints nothing, or `nvaccelinfo` is not installed:
+  recommend as below. No run backs this branch: the machine the packs
+  were verified on prints `No`.
+
+The next two paragraphs apply only when the check did not print `No`.
 
 **Recommend `managed` unless the user says otherwise.** It removes the
 largest source of hand-written, easy-to-get-wrong code in a port —
@@ -521,7 +693,8 @@ Choose `separate` when there is a concrete reason, not by default:
 
 - Profiling shows page-migration cost dominating — heavy HtoD/DtoH
   traffic or high migration counts for data that could simply stay
-  resident. This is a **Round N** finding, not a setup-time guess.
+  resident. This is a **Round N** finding, not a setup-time guess,
+  except on a platform where the check above printed `No`.
 - The project already has hoisted data regions or explicit device
   buffers, so matching the existing style is less churn than converting
   the allocation sites.
@@ -530,9 +703,12 @@ Choose `separate` when there is a concrete reason, not by default:
 
 `memory_mode` is recorded in `config.json` and is not a one-way door: if
 a later profiling round shows migration overhead, switch the mode and
-re-run the affected phases. Starting from `managed` and specializing
-after measurement is cheaper than hand-writing transfers up front and
-discovering they were unnecessary.
+re-run the affected phases. The steps are in the pack's
+`flavors/{to_lang}/{framework}/build-integration.md`, section "Changing
+the memory mode", where the pack has one.
+Where the check above did not print `No`, starting from `managed` and
+specializing after measurement is cheaper than hand-writing transfers
+up front and discovering they were unnecessary.
 
 Record the choice in `config.json` and use it throughout
 Phases 4c–4e (subskill translate-function). The flavor pack's
@@ -542,10 +718,9 @@ mode → compiler flags" below.
 ### Q9: Translation placement → `translation_mode`
 
 Ask only when the flavor manifest has
-`"supports_inline_translation": true` (fortran-openacc and
-fortran-openmp today — directive flavors whose `!$acc`/`!$omp`
-lines are inert comments without the GPU flag). Otherwise set
-`"sibling"` and skip the question.
+`"supports_inline_translation": true` (a directive flavor whose
+directive lines are inert comments without the GPU flag). Otherwise
+set `"sibling"` and skip the question.
 
 > "Where should the GPU version of each function live?"
 >
@@ -566,18 +741,25 @@ lines are inert comments without the GPU flag). Otherwise set
 | (a) | `"sibling"` |
 | (b) | `"inline"` |
 
-Default: `"sibling"`. Inline mode is only valid for the two
-Fortran directive flavors; for C++ CUDA/Kokkos always use
-`"sibling"`. The translate-function subskill opens the flavor pack's
-`translation.md` and follows its routing based on `translation_mode`;
-that router then redirects to the mode-specific guide
-(`translation-sibling.md` or `translation-inline.md`). Do not point
-readers at the mode-specific files directly.
+Default: `"sibling"`. Inline mode is only valid for a pack whose
+manifest has `"supports_inline_translation": true`; every other target
+always uses `"sibling"`. The translate-function subskill opens the
+flavor pack's `translation.md`. In a pack that offers both modes it is
+a router: it follows `translation_mode` and redirects to the
+mode-specific guide (`translation-sibling.md` or
+`translation-inline.md`); do not point readers at the mode-specific
+files directly. In a sibling-only pack it is the whole guide.
 
 ### Memory mode → compiler flags
 
 Map `config.json:memory_mode` to the flavor's build flags and
 record the mapping in `.nsight-ai-port/build_notes.txt`.
+
+In a C codebase (`source_dialect: c`) whose pack's `translation.md` has
+a section "C sources", read `nvc` for `nvc++` in that pack's table and
+paragraph below, with no C++ standard: `nvc` takes the same flags,
+compiles every project source and drives the link (the pack's
+`build-integration.md`, section "C sources").
 
 **Fortran + OpenACC (nvfortran):**
 
@@ -600,22 +782,37 @@ flag must match `config.json:memory_mode` — do not set
 
 | `memory_mode` | nvfortran flags | Directives in GPU code |
 |---------------|-----------------|------------------------|
-| `separate` | `-mp=gpu -gpu=ccNN` | Hoisted `!$omp target data` / `enter data`; never per hot-call kernel |
-| `managed` | `-mp=gpu -gpu=ccNN,mem:managed` | **None** — compute only + `!$omp requires unified_shared_memory` |
-| `unified` | `-mp=gpu -gpu=ccNN,mem:unified` | **None** — compute only + `!$omp requires unified_shared_memory` |
+| `separate` | `-mp=gpu -gpu=ccNN,mem:separate` | Compute directives in the routine; one hoisted `!$omp target data` region around the caller's loop, never per hot-call kernel |
+| `managed` | `-mp=gpu -gpu=ccNN,mem:managed` | **None** — compute directives only, no `!$omp requires` |
+| `unified` | `-mp=gpu -gpu=ccNN,mem:unified` | **None** — compute directives only, no `!$omp requires` (coherent HW required; not run) |
 
-Example GPU flag line for unified mode on cc 9.0:
+Example GPU flag line for managed mode on cc 9.0:
 ```bash
--mp=gpu -gpu=cc90,mem:unified -DUSE_OPENMP
+-mp=gpu -gpu=cc90,mem:managed -DUSE_OPENMP
 ```
 
 **Use `-mp=gpu`, never `-fopenmp`** — `-fopenmp` on nvfortran
 enables host multithreading only, not device offload. Note the
 OpenMP default: arrays in a `target` region are implicitly mapped
-`tofrom`, so `separate` mode silently copies unless data regions
-are hoisted, and unified/managed modes need `!$omp requires
-unified_shared_memory` to suppress those implicit maps. See
+`tofrom`, so `separate` mode silently copies on every call unless a
+data region is hoisted. See
 `flavors/fortran/openmp/build-integration.md`.
+
+**No `requires` directive, in any mode.** `nvfortran` 25.7 (HPC SDK
+25.7) stopped the compile of a file that carries `!$omp requires
+unified_shared_memory` in a `-mp=gpu -gpu=mem:managed` build, in a
+`-gpu=mem:separate` build and with no `-gpu=mem` option:
+`NVFORTRAN-F-1277-OpenMP unified_shared_memory clause is used in the
+requires construct but the application is not compiled with
+-gpu=unified` (`nvc++` 25.7 stopped the same way in `managed`, with
+`NVC++-S-0155`). The same module without the directive built in all
+three modes. In `managed` it printed the right sum and copied no
+array: `NVCOMPILER_ACC_NOTIFY=3` showed only the 8-byte reduction
+scalar moving, where a `-gpu=mem:separate` build of it moved the
+8000-byte array both ways. `unified` was compiled only, with and
+without the directive: the machine these runs were made on has no
+unified memory, so no run backs that mode. Other compiler versions
+were not run.
 
 **C/C++ + Kokkos (nvcc_wrapper / nvc++, Kokkos 4 + C++17):**
 
@@ -646,6 +843,75 @@ back to `separate` (do not switch silently).
 coherent platform (HMM / Grace Hopper); if unavailable, record the gap
 and fall back to `managed` (do not switch silently).
 
+**C/C++ + OpenACC (nvc++, C++17):**
+
+| `memory_mode` | nvc++ flags | Directives in GPU code |
+|---------------|-------------|------------------------|
+| `separate` | `-acc=gpu -gpu=ccNN,mem:separate` | Every pointer shaped in a data clause (`copyin(p[0:n])`); a data region around the caller's loop, unless recorded as `residency-deferred:` (patterns.md) |
+| `managed` | `-acc=gpu -gpu=ccNN,mem:managed` | **None** — compute only; `nvc++` compiles every project source |
+| `unified` | `-acc=gpu -gpu=ccNN,mem:unified` | **None** — compute only (coherent HW required) |
+
+On the GPU path `nvc++` compiles every project source and links: only
+allocations made in `nvc++`-compiled code become managed. A call inside
+a loop follows "Calls inside a loop" in
+`flavors/cpp/openacc/patterns.md`, including its check for platforms
+without concurrent managed access. See
+`flavors/cpp/openacc/build-integration.md`.
+
+**C/C++ + OpenMP offload (nvc++, C++17):**
+
+| `memory_mode` | nvc++ flags | Directives in GPU code |
+|---------------|-------------|------------------------|
+| `separate` | `-mp=gpu -gpu=ccNN,mem:separate` | Every pointer shaped in a `map` clause (`map(to: p[0:n])`); a `target data` region around the caller's loop, unless recorded as `residency-deferred:` (patterns.md) |
+| `managed` | `-mp=gpu -gpu=ccNN,mem:managed` | **None** — compute only, no `#pragma omp requires`; `nvc++` compiles every project source |
+| `unified` | `-mp=gpu -gpu=ccNN,mem:unified` | **None** — compute only (coherent HW required) |
+
+**Use `-mp=gpu`, never `-fopenmp`**: on `nvc++`, `-fopenmp` and `-mp`
+build host threads only. A call inside a loop follows "Calls inside a
+loop" in `flavors/cpp/openmp/patterns.md`, including its check for
+platforms without concurrent managed access. See
+`flavors/cpp/openmp/build-integration.md`.
+
+**C++ standard parallelism (nvc++, C++20):**
+
+| `memory_mode` | nvc++ flags | Code in GPU files |
+|---------------|-------------|-------------------|
+| `managed` | `-stdpar=gpu -gpu=ccNN,mem:managed` (`-std=c++20` on the files under `stdpar/`) | Parallel algorithms only; every array a lambda touches is heap data allocated in a unit the NVHPC compiler built with managed memory in effect (patterns.md); `nvc++` / `nvc` compile every project source |
+| `unified` | `-stdpar=gpu -gpu=ccNN,mem:unified` (the same) | The same (coherent HW required) |
+| `separate` | none: Q8 never records it, and the pack's build patterns stop on it | — |
+
+A call inside a loop follows "Calls inside a loop" in
+`flavors/cpp/stdpar/patterns.md`, including its check for platforms
+without concurrent managed access. See
+`flavors/cpp/stdpar/build-integration.md`.
+
+**Fortran do concurrent (nvfortran):**
+
+| `memory_mode` | nvfortran flags | Code in GPU files |
+|---------------|-----------------|-------------------|
+| `managed` | `-cpp -stdpar=gpu -gpu=ccNN,mem:managed` (C sources: `nvc -gpu=ccNN,mem:managed`) | `do concurrent` loops only; every array a loop touches is allocated in a unit the NVHPC compiler built with managed memory in effect (patterns.md); `nvfortran` / `nvc` compile every project source on the GPU path |
+| `unified` | `-cpp -stdpar=gpu -gpu=ccNN,mem:unified` (the same) | The same (coherent HW required) |
+| `separate` | none: Q8 never records it, and the pack's build patterns stop on it | — |
+
+A call inside a loop follows "Calls inside a loop" in
+`flavors/fortran/stdpar/patterns.md`, including its check for platforms
+without concurrent managed access. See
+`flavors/fortran/stdpar/build-integration.md`.
+
+**Fortran + CUDA Fortran (nvfortran):**
+
+| `memory_mode` | nvfortran flags | Code in GPU files |
+|---------------|-----------------|-------------------|
+| `separate` | `-cpp -cuda -gpu=ccNN,mem:separate` | `attributes(global)` kernels in `.cuf` files; host arrays copied by the translated procedure, or `device` arrays the caller keeps across its loop, unless recorded as `residency-deferred:` (patterns.md) |
+| `managed` | `-cpp -cuda -gpu=ccNN,mem:managed` | The same `.cuf` files; every array passed is allocatable where the translated procedure is called, and allocated in a unit the GPU build compiles (patterns.md) |
+| `unified` | `-cpp -cuda -gpu=ccNN,mem:unified` | The same; builds, not verified by the pack (coherent HW required) |
+
+`nvfortran -cuda` compiles every project Fortran source on the GPU path
+and links; C sources keep the project's C compiler. A call inside a
+loop follows "Calls inside a loop" in `flavors/fortran/cuda/patterns.md`,
+including its check for platforms without concurrent managed access.
+See `flavors/fortran/cuda/build-integration.md`.
+
 ## Creating `.nsight-ai-port/`
 
 Create `{source_dir}/.nsight-ai-port/` with these files:
@@ -667,12 +933,13 @@ in every field from the interview answers above:
 | `schema_version` | `"MAJOR.MINOR.PATCH"` string; copy from the template, never edit it |
 | `source_dir` | Q1 |
 | `from_lang` | Q1b (auto-detected) |
+| `source_dialect` | Q1b (auto-detected): `"c"` or `"cpp"` when `from_lang` is `cpp`; for any other `from_lang` the field does not apply and keeps the template's empty value, `""` |
 | `to_lang`, `framework` | Q2 |
 | `performance_mode` | Q3 Step 1 (`"single"` or `"sequence"`) |
 | `problems[]` | Q3/Q4 — one entry per workload (`id`, `description`, scripts, `notes`, `covers`) |
 | `engagement` | Q5 |
 | `include_guard` | Q7 (default `USE_{FRAMEWORK}`) |
-| `memory_mode` | Q8 (if flavor supports it) |
+| `memory_mode` | Q8 |
 | `translation_mode` | Q9 (if flavor supports it; else `"sibling"`) |
 | `build_correctness` | Q6 — `.nsight-ai-port/build_correctness.sh` (copied or authored) |
 | `run_correctness` | Q6 — `.nsight-ai-port/run_correctness.sh` (copied or authored) |
@@ -688,6 +955,9 @@ Q2 fields:
 scripts/gpu-check.sh ${to_lang}-${framework}
 scripts/profile-check.sh ${to_lang}-${framework}
 ```
+
+(A C project: `gpu-check.sh` takes the C compiler as a second argument
+when [GPU Environment Check](#gpu-environment-check) says so.)
 
 If `profile-check.sh` warns that CPU sampling prerequisites are
 not met, report to the user before Round 0 (see nsys profiling
@@ -720,7 +990,7 @@ Use the template from `assets/progress-template.json`. Set:
 | `functions` | array | Per-function translation progress (seeded in Phase 1) |
 | `translated_functions` | array | `"file:function"` specs completed — **cumulative across problems and runs** |
 | `problems` | array | Per-problem progress — **cumulative across runs** (see below) |
-| `notes` | string | Free-form porting notes |
+| `notes` | string | Free-form porting notes. A keyed record a pack asks for (a line that starts with its key, e.g. `allocations:`) is one line of this string: records are separated by newlines (`\n` in the JSON), one record per line; removing a record deletes its line |
 
 The per-problem `plan`/`refactor`/`device_utils` flags, `functions[]`,
 and `current_round` describe the **active** problem. When a problem
@@ -879,9 +1149,10 @@ The build pattern below applies to all build scripts.
 
 ### Build script pattern
 
-The build script **must read `USE_OPENACC` from its own
-environment** and translate it into whatever the build system
-needs. `USE_OPENACC` is passed directly to the script as a
+The build script **must read `USE_{FRAMEWORK}` (the upper-cased
+`config.json:framework`; `USE_OPENACC` in the examples below) from its
+own environment** and translate it into whatever the build system
+needs. `USE_{FRAMEWORK}` is passed directly to the script as a
 prefix variable (e.g. `USE_OPENACC=1 bash .nsight-ai-port/build_correctness.sh`),
 NOT set via `env.sh`.
 
@@ -930,9 +1201,10 @@ Key rules:
 - The script must be **idempotent** (safe to run repeatedly).
 - It must exit non-zero on failure.
 - It should compile the **entire** project, not just one target.
-- The script reads `USE_OPENACC` (or the project's custom include guard)
-  from its environment and translates it into the build system's switch.
-  That translation lives in the build script, NOT in `env.sh`.
+- The script reads `USE_{FRAMEWORK}` from its environment and translates
+  it into the build system's switch, also when the project has a custom
+  include guard (see [Usage pattern](#usage-pattern)). That translation
+  lives in the build script, NOT in `env.sh`.
 - Compiler and flag **decisions** live in the Makefile/CMakeLists, not in
   the script and not in `env.sh` — see
   [verification-guide.md](verification-guide.md#the-build-system-owns-compiler-choice).
@@ -960,6 +1232,9 @@ cand, ref = ([[float(x) for x in l.split()]
               for l in open(p)] for p in sys.argv[1:3])
 flat = lambda rows: [v for r in rows for v in r]
 a, b = flat(cand), flat(ref)
+if not a or not b:
+    sys.exit(f"FAIL: extracted {len(a)} values from the run and {len(b)}"
+             " from the reference; the data-line filter matches nothing here")
 if len(a) != len(b):
     sys.exit(f"FAIL: {len(a)} values vs {len(b)} in reference")
 num = sum(abs(x - y) for x, y in zip(a, b))
@@ -972,6 +1247,56 @@ PY
 
 The `|| true` on `grep` is load-bearing: see
 [Shell pitfalls under `set -e`](#shell-pitfalls-under-set--e).
+
+**When the program prints labelled scalars and no field**
+(`cells: 256  steps: 256`, `sum(u): 3.337608E-15`,
+`max |u-exact|: 1.909244E-02`), the numeric-row filter above keeps
+nothing and the gate fails. Gate on the scalars by label instead: name
+every label the gate checks with its kind and tolerance, parse each one
+from both files, and fail when any label is missing from either. Choose
+each kind and tolerance by
+[Scalar checks](verification-guide.md#scalar-checks-relative-tolerance-does-not-fit-every-quantity),
+which also covers the reported integrals such a program prints. The
+golden reference is then the pristine run's captured stdout, and this
+replaces the `grep` line and the comparison in the pattern above:
+
+```bash
+python3 - run_stdout.txt .nsight-ai-port/gold/main/output.txt <<'PY'
+import re, sys
+# label -> (kind, tolerance). "exact" for counts, "abs" for cancellation
+# quantities, "rel" for accumulated ones. Example values for n = 256 cells
+# of an O(1) field. An "abs"/"rel" limit never goes below one unit in the
+# last printed digit of the reference: the text cannot resolve less.
+CHECKS = {"cells": ("exact", 0), "steps": ("exact", 0),
+          "sum(u)": ("abs", 2.2e-16 * 256 * 100),
+          "max |u-exact|": ("abs", 2.2e-16 * 1.0 * 100)}
+def parse(path):
+    vals = {}
+    for line in open(path):
+        for label, v in re.findall(r"([^:\s][^:]*?):\s+(-?[0-9]\S*)", line):
+            vals[label] = v
+    return vals
+def unit(text):  # one unit in the last printed digit, 1.909244E-02 -> 1e-08
+    mant, _, exp = text.lower().partition("e")
+    return 10.0 ** (int(exp or 0) - len(mant.partition(".")[2]))
+cand, ref = (parse(p) for p in sys.argv[1:3])
+missing = [k for k in CHECKS if k not in cand or k not in ref]
+if missing:
+    sys.exit(f"FAIL: labels {missing} not found in both outputs")
+bad = []
+for k, (kind, tol) in CHECKS.items():
+    c, r = float(cand[k]), float(ref[k])
+    d = abs(c - r)
+    lim = tol * abs(r) if kind == "rel" else tol
+    if kind != "exact":
+        lim = max(lim, unit(ref[k]))
+    print(f"compare {k}: cand {cand[k]} ref {ref[k]}"
+          f" |diff| {d:.3e} tol {lim:.1e}")
+    if d > lim * (1 + 1e-9):   # slack for decimal-to-binary rounding only
+        bad.append(k)
+sys.exit(f"FAIL: {bad}" if bad else 0)
+PY
+```
 
 Key rules:
 - Must exit 0 on success, non-zero on failure.
@@ -1169,9 +1494,27 @@ is exported into that process normally and is visible to the build
 script and everything it invokes. Placing it before `source` does NOT
 work — bash unwinds it when `source` returns.
 
-If the project uses a custom include guard (e.g. a project-prefixed
-`MYPROJ_OPENACC`), replace `USE_OPENACC` with that guard in
-the usage pattern and in the build scripts.
+If the project uses a custom include guard (`config.json:include_guard`,
+e.g. a project-prefixed `MYPROJ_OPENACC`), the guard replaces
+`USE_{FRAMEWORK}` in the macro (the `#ifdef` guards and the `-D`
+define) and in the build file's own switch variable. The scripts'
+switch keeps its name: the usage pattern above and every guide run
+`USE_{FRAMEWORK}=1 bash .nsight-ai-port/build_correctness.sh`, so the
+build script still reads `USE_{FRAMEWORK}` and passes its value on
+under the guard's name. A pack whose `build-integration.md` has a
+guard-name check gives that build script; otherwise, for Make:
+
+```bash
+#!/usr/bin/env bash
+set -e
+cd "$NSIGHT_AI_PORT_SOURCE_DIR"
+# env -u: the shell's USE_OPENACC never reaches the project's Makefile.
+env -u USE_OPENACC make -j MYPROJ_OPENACC="${USE_OPENACC:-0}"
+```
+
+For CMake, the CMake build script above keeps its test on
+`${USE_OPENACC:-0}` and passes `-DMYPROJ_OPENACC=ON` in place of
+`-DUSE_OPENACC=ON`.
 
 ## Baseline Test
 

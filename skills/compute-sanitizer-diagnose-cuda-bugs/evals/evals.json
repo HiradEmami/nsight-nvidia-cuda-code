@@ -190,6 +190,56 @@
       ]
     },
     {
+      "id": "cs-toolchain-openacc-lineinfo",
+      "prompt": "My Fortran OpenACC code is built with `nvfortran -acc -O2` and dies on the GPU with an illegal address error. `compute-sanitizer ./app` reports the invalid write and a kernel name, but no source file or line. The advice I keep finding is `nvcc -lineinfo`, which does not apply because this is not a .cu file. How do I get file and line in the report?",
+      "expected_output": "memcheck is already the right tool; only the build can differ. On NVIDIA HPC SDK 25.7 a plain `nvfortran -acc -O2` build already reported `in <file>:<line>`, and `-gpu=lineinfo` (accepted) changed nothing there, so a report without a line is not explained by a missing flag on that version. Other compiler versions were not tested: check `nvfortran --version`, and if the line is really missing, rebuild with `nvfortran -acc -O2 -gpu=lineinfo`, then with `-g` (on 25.7, `-g` alone compiles at -O0 with full device debug information, and `-g -O2` keeps -O2 with line information only). nvcc -lineinfo does not apply.",
+      "expected_skill": "compute-sanitizer-diagnose-cuda-bugs",
+      "assertions": [
+        "Consults the compute-sanitizer-diagnose-cuda-bugs skill before answering",
+        "Keeps memcheck as the tool rather than switching tools",
+        "Does not present `-gpu=lineinfo` as required: says a plain build already shows file:line on HPC SDK 25.7, or offers `-gpu=lineinfo` and then `-g` only as steps to try if the line is still missing",
+        "Does not tell the user to compile the Fortran OpenACC code with nvcc -lineinfo"
+      ]
+    },
+    {
+      "id": "cs-toolchain-openacc-clean-racecheck",
+      "prompt": "I ported a loop to the GPU with OpenACC (`!$acc parallel loop`). The results now differ from run to run. I ran `compute-sanitizer --tool racecheck ./app` and it reported 0 hazards, so the port has no data race and the problem must be somewhere else. Agreed?",
+      "expected_output": "Not agreed. racecheck reports hazards on __shared__ memory only (the tool's documentation says it only supports on-chip shared memory). On nvfortran 25.7 two OpenACC global-memory races, every iteration writing one element and a loop-carried dependence, gave 0 hazards, so a clean racecheck run is no evidence here. This is outside Compute Sanitizer's scope: review the clauses on the loop, and for OpenACC a `-gpu=autocompare` build compares CPU and GPU results per region.",
+      "expected_skill": "compute-sanitizer-diagnose-cuda-bugs",
+      "assertions": [
+        "Consults the compute-sanitizer-diagnose-cuda-bugs skill before answering",
+        "Rejects the conclusion that a clean racecheck run proves the OpenACC port is race-free",
+        "States that racecheck covers shared-memory hazards only, so global-memory races in OpenACC kernels are not seen",
+        "Names a loop-carried dependence or several iterations writing one element as a likely cause, or redirects to reviewing the loop clauses or `-gpu=autocompare`"
+      ]
+    },
+    {
+      "id": "cs-toolchain-cupy-memory-pool",
+      "prompt": "A CuPy RawKernel of mine writes past the end of its output array; I can see a neighbouring array getting corrupted. But `compute-sanitizer python train.py` finishes with ERROR SUMMARY: 0 errors, and adding `--padding 256` changes nothing. Why does memcheck miss it, and how do I make it report the overrun with a line number?",
+      "expected_output": "CuPy allocates from a memory pool by default. memcheck checks bounds per CUDA allocation, and both arrays are likely slices of one pooled allocation, so the overrun lands inside valid memory; --padding only pads after CUDA allocations, not between slices. Disable the pool with `cupy.cuda.set_allocator(None)` before any other CuPy call, re-run `compute-sanitizer python train.py`, and pass `options=(\"-lineinfo\",)` to the RawKernel for file:line. These CuPy steps come from the skill's reference and were not verified on its test machine (CuPy is not installed there), so the answer says to confirm them.",
+      "expected_skill": "compute-sanitizer-diagnose-cuda-bugs",
+      "assertions": [
+        "Consults the compute-sanitizer-diagnose-cuda-bugs skill before answering",
+        "Identifies the CuPy memory pool as the reason memcheck reports no error",
+        "Gives `cupy.cuda.set_allocator(None)` (disabling the pool) as the fix for the sanitizer run",
+        "Explains that --padding does not separate allocations inside a pool",
+        "Recommends `-lineinfo` in the RawKernel options for source attribution",
+        "Says the CuPy steps were not verified on the skill's test machine, or tells the user to confirm them, rather than presenting them as measured"
+      ]
+    },
+    {
+      "id": "cs-toolchain-cuda-fortran-index",
+      "prompt": "I am debugging a CUDA Fortran kernel (nvfortran -cuda). memcheck reports an out-of-bounds read `by thread (0,0,0) in block (0,0,0)`, but in my Fortran source threadidx and blockidx start at 1, so the report never matches what I print from the kernel. Is there a way to make Compute Sanitizer report indices the way Fortran counts them?",
+      "expected_output": "Yes: run with `--language fortran`, e.g. `compute-sanitizer --tool memcheck --language fortran ./app`. By default (`--language c`) thread and block indices print 0-based; with `--language fortran` they print 1-based, matching CUDA Fortran. On HPC SDK 25.7 an `nvfortran -cuda` build reported file:line with no extra flag (`-gpu=lineinfo` is accepted and changed nothing).",
+      "expected_skill": "compute-sanitizer-diagnose-cuda-bugs",
+      "assertions": [
+        "Consults the compute-sanitizer-diagnose-cuda-bugs skill before answering",
+        "Gives the `--language fortran` option",
+        "Explains that the default output is 0-based C-style indexing and the option switches it to 1-based",
+        "Keeps memcheck as the tool"
+      ]
+    },
+    {
       "id": "cs-negative-host-logic",
       "prompt": "I have a plain C++ function that sums an array on the CPU but returns a value that is too small \u2014 I think it's an off-by-one in the for-loop bound. There is no CUDA or GPU code involved. Help me fix it.",
       "expected_output": "This is an ordinary host-side logic bug with no GPU code, so Compute Sanitizer is not applicable. Fix the loop bound (e.g. use i < n) directly; do not invoke compute-sanitizer.",

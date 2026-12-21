@@ -308,36 +308,299 @@ cannot confirm coherence, fall back to `managed` rather than hoping.
 
 ### `separate` — explicit device memory
 
-Allocate device buffers, copy in/out **once at the widest stable
-scope**, never inside a hot loop:
+The translated function has **two entries** with the same parameter
+list, both declared in the plain header and defined in the `.cu`:
+
+| Entry | Pointer arguments | What it does | Called by |
+|-------|-------------------|--------------|-----------|
+| `{function}_cuda` | host pointers | allocates one device buffer per array, copies in, calls `{function}_cuda_device`, copies out, frees | the standalone test; a call site outside any loop; a call site inside a loop only in Phase 4e's first commit, or with a `residency-deferred:` line recorded |
+| `{function}_cuda_device` | device pointers (`d_*`) | execution marker, kernel launches, checks; allocates nothing, copies nothing | `{function}_cuda`; a caller's loop that keeps the data on the device |
 
 ```cpp
-void compute_cuda(const double* h_in, double* h_out, int n) {
+// compute_cuda.hpp  (PLAIN C++ — no CUDA syntax)
+#pragma once
+void compute_cuda(const double* in, double* out, int n);             // host pointers
+void compute_cuda_device(const double* d_in, double* d_out, int n);  // device pointers
+```
+
+```cpp
+// compute_cuda.cu  (nvcc), below the kernels
+void compute_cuda_device(const double* d_in, double* d_out, int n) {
+  // execution marker first (translation.md, Phase 4c)
+  int threads = 256;
+  int blocks  = (n + threads - 1) / threads;
+  kernel<<<blocks, threads>>>(d_in, d_out, n);
+  CUDA_CHECK(cudaGetLastError());         // after every launch
+  CUDA_CHECK(cudaDeviceSynchronize());    // once, after the last launch
+}
+
+void compute_cuda(const double* in, double* out, int n) {
   size_t sz = (size_t)n * sizeof(double);
   double *d_in = nullptr, *d_out = nullptr;
   CUDA_CHECK(cudaMalloc(&d_in,  sz));
   CUDA_CHECK(cudaMalloc(&d_out, sz));
-  CUDA_CHECK(cudaMemcpy(d_in, h_in, sz, cudaMemcpyHostToDevice)); // in
-
-  kernel<<<blocks, threads>>>(d_in, d_out, n);
-  CUDA_CHECK(cudaGetLastError());
-
-  CUDA_CHECK(cudaMemcpy(h_out, d_out, sz, cudaMemcpyDeviceToHost)); // out
+  CUDA_CHECK(cudaMemcpy(d_in, in, sz, cudaMemcpyHostToDevice));    // in
+  compute_cuda_device(d_in, d_out, n);
+  CUDA_CHECK(cudaMemcpy(out, d_out, sz, cudaMemcpyDeviceToHost));  // out
   CUDA_CHECK(cudaFree(d_in));
   CUDA_CHECK(cudaFree(d_out));
 }
 ```
 
-For functions called thousands of times per run, hoist the
-`cudaMalloc`/`cudaMemcpy`-in and the copy-out **outside** the call
-loop (persistent device buffers) — see translation.md decoupled entry
-points.
+What `{function}_cuda` holds, per pointer parameter:
+
+- one `cudaMalloc` of that array's size in bytes, and one `cudaFree`;
+- a copy in (`cudaMemcpyHostToDevice`) for every `const` pointer, and
+  for every non-`const` pointer whose array the kernels read or do not
+  write in full (measured: an array doubled in place over part of its
+  range, without its copy in, came back wrong in every element);
+- a copy out (`cudaMemcpyDeviceToHost`) for every non-`const` pointer.
+
+`C`, the copies per call that Phase 4e counts, is the number of these
+`cudaMemcpy` lines (2 above).
+
+`{function}_cuda_device` ends with one `cudaDeviceSynchronize`: when it
+returns, the results are complete and a failed kernel has stopped the
+program there. It is the entry every path runs, so the execution marker
+goes in it and nowhere else.
+
+### Calls inside a loop — keep the data on the device
+
+This is the pack's rule for the setup guide's "hoisted to the widest
+stable scope" (Q8). Phase 4e runs it in `separate` mode when the call
+to `{function}_cuda` sits inside a loop (a timestep, an iteration).
+`{function}_cuda` allocates, copies and frees on every call, and in a
+loop that is most of the run. Measured on the 1-D advection program at
+32768 cells and 32768 steps (RTX 5070 Laptop under WSL 2, CUDA 12.9):
+19 to 31 s with `{function}_cuda` in the loop; 1.1 to 1.8 s with the
+data kept on the device as below (two runs of about 30 took 3.8 s and
+7.7 s); 2.6 to 3.5 s for the CPU build (`g++ -O2`).
+
+`managed` and `unified`: skip this section. The translated function
+works on the caller's own pointers and there is no device buffer to
+keep. No run of this pack covers a call inside a loop in those modes.
+
+A cross-language port (`from_lang` is not `cpp`): skip this section.
+The call of `{function}_cuda` is in the transition's dispatcher
+`{function}_cpp`, which holds no loop; the loop is in the caller
+written in the original language. No run of this pack keeps data on
+the device across such a loop.
+
+**Who owns the device buffers.** The caller does. It holds one device
+pointer `d_<array>` per array, beside the host array, from before the
+loop until after it; the translated `.cu` keeps nothing between calls.
+The caller is compiled by the host compiler and never sees CUDA
+syntax, so it reaches the device through five plain functions. Write
+them **once per port**, at the source root, as
+`cuda/device_buffers.hpp` and `cuda/device_buffers.cu` (skip a file
+that is already there), and wire them into the build as
+[build-integration.md](build-integration.md#device-buffer-helpers)
+shows:
+
+```cpp
+// cuda/device_buffers.hpp  (plain C and C++ — no CUDA syntax)
+#pragma once
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void* nsight_ai_port_device_alloc(size_t bytes);
+void  nsight_ai_port_device_free(void* d_ptr);
+void  nsight_ai_port_device_upload(void* d_dst, const void* h_src, size_t bytes);
+void  nsight_ai_port_device_download(void* h_dst, const void* d_src, size_t bytes);
+void  nsight_ai_port_device_copy(void* d_dst, const void* d_src, size_t bytes);
+#ifdef __cplusplus
+}
+#endif
+```
+
+```cpp
+// cuda/device_buffers.cu  (nvcc)
+#include "device_buffers.hpp"
+#include <cstdio>
+#include <cstdlib>
+#include <cuda_runtime.h>
+
+// Its own check, not CUDA_CHECK: cuda_check.cuh sits beside a translated
+// file, and that need not be this directory.
+static void check(cudaError_t err, const char* what) {
+  if (err != cudaSuccess) {
+    std::fprintf(stderr, "CUDA error in %s: %s\n", what, cudaGetErrorString(err));
+    std::abort();
+  }
+}
+
+// 8-byte words, one per thread; thread 0 also copies the last bytes % 8 bytes.
+__global__ void device_copy_k(unsigned long long* dst, const unsigned long long* src,
+                              size_t words, size_t bytes) {
+  size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < words) dst[i] = src[i];
+  if (i == 0) {
+    unsigned char* dst_b = (unsigned char*)dst;
+    const unsigned char* src_b = (const unsigned char*)src;
+    for (size_t b = words * 8; b < bytes; ++b) dst_b[b] = src_b[b];
+  }
+}
+
+void* nsight_ai_port_device_alloc(size_t bytes) {
+  void* d_ptr = nullptr;
+  check(cudaMalloc(&d_ptr, bytes), "device_alloc");
+  return d_ptr;
+}
+
+void nsight_ai_port_device_free(void* d_ptr) {
+  check(cudaFree(d_ptr), "device_free");
+}
+
+void nsight_ai_port_device_upload(void* d_dst, const void* h_src, size_t bytes) {
+  check(cudaMemcpy(d_dst, h_src, bytes, cudaMemcpyHostToDevice), "device_upload");
+}
+
+void nsight_ai_port_device_download(void* h_dst, const void* d_src, size_t bytes) {
+  check(cudaMemcpy(h_dst, d_src, bytes, cudaMemcpyDeviceToHost), "device_download");
+}
+
+void nsight_ai_port_device_copy(void* d_dst, const void* d_src, size_t bytes) {
+  if (bytes == 0) return;
+  const size_t words = bytes / 8;
+  const unsigned int threads = 256;
+  const unsigned int blocks = (unsigned int)((words + threads - 1) / threads);
+  device_copy_k<<<(blocks > 0 ? blocks : 1), threads>>>(
+      (unsigned long long*)d_dst, (const unsigned long long*)d_src, words, bytes);
+  check(cudaGetLastError(), "device_copy");
+}
+```
+
+| Function | What it does | CUDA runtime calls |
+|----------|--------------|--------------------|
+| `nsight_ai_port_device_alloc(bytes)` | returns a new device buffer | `cudaMalloc` |
+| `nsight_ai_port_device_upload(d_dst, h_src, bytes)` | host to device | one `cudaMemcpy` |
+| `nsight_ai_port_device_download(h_dst, d_src, bytes)` | device to host, after every kernel launched before it has finished | one `cudaMemcpy` |
+| `nsight_ai_port_device_copy(d_dst, d_src, bytes)` | device to device: the first `bytes` bytes of one buffer into another, both pointers as `nsight_ai_port_device_alloc` returned them | one kernel launch, no `cudaMemcpy` |
+| `nsight_ai_port_device_free(d_ptr)` | releases the buffer | `cudaFree` |
+
+`nsight_ai_port_device_copy` is a kernel so that every `cudaMemcpy` of
+the run is a host-device transfer, which is what Phase 4e counts
+(measured: written as `cudaMemcpy(..., cudaMemcpyDeviceToDevice)` it
+added one `cudaMemcpy` per iteration, 259 against 3 for 256 steps). It
+returns before the copy has finished; the next launch, upload or
+download runs after it. Measured with sizes of 0 to 1048588 bytes,
+multiples of 8 or not: every copy exact, `compute-sanitizer --padding
+64` with `0 errors`.
+
+Work in the **caller**, on the GPU branch of the call-site guard:
+
+1. **List the host statements inside the loop that touch an array the
+   GPU call reads or writes** (assignment, copy, swap, a host loop,
+   I/O, a library call). Each one needs that array on the host.
+2. **Write each one for the GPU branch**, by its kind:
+
+   | Host statement in the loop | On the GPU branch |
+   |----------------------------|-------------------|
+   | a whole-array copy between two of the loop's arrays (`u = u_new;`, `std::copy`, `memcpy`) | `nsight_ai_port_device_copy(d_u, d_u_new, bytes);` in its place |
+   | a swap of two of the loop's arrays (`u.swap(u_new);`, `std::swap(u, u_new);`, `std::swap(p, q);` of two pointers to them) | the same statement, then the same swap of their device pointers: `std::swap(d_u, d_u_new);` (`<utility>`) |
+   | anything else | step 4 |
+
+   Measured against the CPU run of the same program: with the copy row
+   and with the swap row (each of the three swap statements; 256 steps
+   and 101 steps) both arrays held the CPU run's values after the loop.
+3. **Give the caller the device buffers**, under the guard. Name each
+   host array as the CPU branch's call names it (`u.data()`, `p`):
+   - before the loop: `const size_t bytes = (size_t)n * sizeof(double);`
+     with the array's own element count and element type (arrays of
+     another size or type get a `bytes_<array>` of their own); one
+     `d_<array>` from `nsight_ai_port_device_alloc` for every array a
+     GPU call in the loop takes; one `nsight_ai_port_device_upload` for
+     every array `{function}_cuda` copies in;
+   - after the loop: one `nsight_ai_port_device_download` for every
+     array the GPU branch writes inside the loop (an array
+     `{function}_cuda` copies out, the destination of a step 2 copy,
+     both arrays of a step 2 swap); then one
+     `nsight_ai_port_device_free` per buffer.
+4. **A statement that cannot run on the device** (I/O, a host loop over
+   the array, a library call, a diagnostic every N steps) stays on the
+   host, as written, on both branches. On the GPU branch bracket it, on
+   the iterations that run it, with a download of each array it reads
+   before it and an upload of each array it writes after it. Measured
+   over 256 steps with a statement every 64 steps: reading one array, 4
+   downloads more (7 transfers against 3); also writing it, 4 uploads
+   more (11), results identical to the CPU run. If such a statement
+   runs on **every** iteration, the data cannot stay on the device:
+   leave the loop as the plain call-site swap, which calls
+   `{function}_cuda`, and record the deferral (Rules, below).
+
+The advection program's loop, with the CPU branch kept as written:
+
+```cpp
+#ifdef USE_CUDA
+#include "cuda/advection_kernel_cuda.hpp"
+#include "device_buffers.hpp"
+#endif
+
+  // ... existing code ...
+
+#ifdef USE_CUDA
+  const size_t bytes = (size_t)n * sizeof(double);
+  double* d_u     = static_cast<double*>(nsight_ai_port_device_alloc(bytes));
+  double* d_u_new = static_cast<double*>(nsight_ai_port_device_alloc(bytes));
+  nsight_ai_port_device_upload(d_u, u.data(), bytes);
+#endif
+  while (t < t_final) {
+    if (t + dt > t_final) dt = t_final - t;
+#ifdef USE_CUDA
+    advection_kernel_cuda_device(d_u, d_u_new, n, dt, dx, a);
+    nsight_ai_port_device_copy(d_u, d_u_new, bytes);
+#else
+    advection_kernel(u.data(), u_new.data(), n, dt, dx, a);
+    u = u_new;
+#endif
+    t = t + dt;
+    nsteps = nsteps + 1;
+  }
+#ifdef USE_CUDA
+  nsight_ai_port_device_download(u.data(), d_u, bytes);
+  nsight_ai_port_device_download(u_new.data(), d_u_new, bytes);
+  nsight_ai_port_device_free(d_u);
+  nsight_ai_port_device_free(d_u_new);
+#endif
+```
+
+Rules:
+- Pass only `d_` pointers to `{function}_cuda_device`. A host pointer
+  there stops the program at the entry's synchronize (measured: `CUDA
+  error cudaDeviceSynchronize() at <file>:<line>: an illegal memory
+  access was encountered`, exit code 134).
+- Inside the loop the host arrays are stale until the downloads after
+  it, or a step 4 bracket.
+- The header is C as well as C++. In a C project it is
+  `cuda/device_buffers.h`, and the caller writes the allocations
+  without `static_cast` (`double *d_u =
+  nsight_ai_port_device_alloc(bytes);`). Run with the copy row only: a
+  C99 caller built with `gcc -std=c99 -Wall -Wextra -pedantic` and
+  linked by `g++` gave the CPU program's output, 3 transfers and `0
+  errors` under the sanitizer.
+- Check the result with the transfer count of Phase 4e
+  ([translation.md](translation.md#residency-check)): `D + M × R`
+  there, against `M × (C + R)` for a loop that still calls
+  `{function}_cuda` (measured on the advection program, 256 steps: 3
+  against 512). The
+  [sanitizer run of the loop](translation.md#sanitizer-run-of-the-loop)
+  then checks the sizes and pointers the caller hands the helpers.
+- **Deferral.** When step 4 leaves the loop as the plain swap, append
+  one line to `progress.json:notes`:
+  `residency-deferred: {file}:{function}: <host statement, file:line>: <reason>`.
+  `{file}:{function}` names the translated function's original
+  (`src/physics/solver.cpp:compute_kernel`), never the caller that
+  holds the loop; the third field names the host statement that stays,
+  with the caller's `file:line` (`apply_boundary(u), src/main.cpp:42`),
+  one line per statement. That line is the next round's planning
+  input: a Phase 2 refactor of the caller.
 
 | Mode | Allocation | Host↔device copies |
 |------|-----------|--------------------|
 | `managed` | `cudaMallocManaged` (or caller's managed ptr) | None — just `cudaDeviceSynchronize` |
 | `unified` | none (use host ptr) | None |
-| `separate` | `cudaMalloc` device buffers | `cudaMemcpy`, hoisted only |
+| `separate` | `cudaMalloc` device buffers | `cudaMemcpy`: per call in `{function}_cuda`; once before and after the loop for a call inside one |
 
 In `managed`/`unified` modes there must be **zero** `cudaMemcpy` /
 `cudaMalloc` calls in the translated kernel. If you find yourself
@@ -370,6 +633,14 @@ double total = thrust::reduce(thrust::device, d_a, d_a + n, 0.0);
 
 Only hand-write block/warp-shuffle reductions when CUB/Thrust is
 unavailable. Correctness first.
+
+In `separate` mode each scalar result reaches the host by one copy per
+call of `{function}_cuda_device`: the `cudaMemcpy` you write for the
+device scalar of an atomics reduction, or the one `cudaMemcpyAsync`
+that `thrust::reduce` makes itself (measured, CUDA 12.9: one per call
+at 256, 32768 and 4194304 elements, with 1 kernel launch per call at
+256 elements and 2 at the larger sizes). Phase 4e counts these copies
+as `R`.
 
 ## Shared Memory and Streams
 
@@ -460,8 +731,9 @@ for flattened indices and extents that can exceed 2^31.
 
 In `separate` mode you must pass **device** pointers (`d_*`) to the
 kernel, not host pointers. Passing a host pointer to a kernel is an
-illegal access. (In `managed`/`unified` modes the pointer is valid on
-both sides — that's the whole point.)
+illegal access; so is passing one to `{function}_cuda_device`, which
+hands its pointers straight to the kernels. (In `managed`/`unified`
+modes the pointer is valid on both sides — that's the whole point.)
 
 ### 7. `cudaMemcpy` direction
 
@@ -473,8 +745,9 @@ Getting the direction or argument order wrong silently corrupts data.
 
 Kernel launches are asynchronous. Before the host reads results in
 `managed`/`unified` mode, call `cudaDeviceSynchronize()`. In
-`separate` mode the `cudaMemcpy`-out is synchronizing, so an explicit
-sync is usually unnecessary.
+`separate` mode `{function}_cuda_device` synchronizes once, after its
+last launch, and the `cudaMemcpy` out of `{function}_cuda` or of a
+download runs after the kernels launched before it.
 
 ### 9. Calling host-only code in a kernel
 
@@ -485,9 +758,10 @@ helpers `__host__ __device__`.
 
 ### 10. Per-call allocation on hot paths (separate mode)
 
-`cudaMalloc`/`cudaFree` and `cudaMemcpy` are expensive. For functions
-called many times, hoist allocation and the copy-in/out outside the
-call loop (persistent buffers) rather than allocating every call.
+`cudaMalloc`/`cudaFree` and `cudaMemcpy` are expensive, and
+`{function}_cuda` runs them on every call. A call inside a loop goes
+through `{function}_cuda_device` on buffers the caller keeps; see
+[Calls inside a loop](#calls-inside-a-loop--keep-the-data-on-the-device).
 
 ### 11. Wrong `-gencode` / architecture
 

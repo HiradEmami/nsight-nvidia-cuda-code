@@ -64,31 +64,57 @@ teams` region.
 
 ### Map Clauses — Memory-Mode Policy
 
-**Read `config.json:memory_mode` before adding any `map` clause.** The
-policy differs by mode; the wrong mode's pattern causes silent
-performance loss (per-call map/present-table overhead) or unnecessary
-host↔device copies. Note the OpenMP default: arrays referenced in a
-`target` region are implicitly mapped `tofrom` unless told otherwise —
-which means **doing nothing still copies** in separate mode.
+**Read `config.json:memory_mode` before adding any `map` clause.** This
+section is the pack's one statement of what each mode writes; the other
+files of the pack point here.
 
-#### `unified` or `managed` — no explicit data movement
+| `memory_mode` | nvfortran flags | In the translated routine | At the caller |
+|---------------|-----------------|---------------------------|---------------|
+| `separate` | `-mp=gpu -gpu=ccNN,mem:separate` | compute directives | one `!$omp target data` region around the loop that calls it ([below](#separate--explicit-data-management)) |
+| `managed` | `-mp=gpu -gpu=ccNN,mem:managed` | compute directives only | nothing |
+| `unified` | `-mp=gpu -gpu=ccNN,mem:unified` | compute directives only | nothing |
 
-When `memory_mode` is `unified` or `managed`:
+**No mode writes `!$omp requires unified_shared_memory`.** `nvfortran`
+25.7 stops the compile of a file that carries the line unless the flag
+is `-gpu=mem:unified`. With `mem:managed`, with `mem:separate` and with
+no `-gpu=mem` option it printed this and built nothing:
 
-- **Do NOT** add `!$omp target data` / `!$omp end target data`
-- **Do NOT** add `!$omp target enter data` / `exit data`
-- **Do NOT** add `map(to:)`, `map(from:)`, or `map(tofrom:)` on
-  `target` constructs
-- **Do NOT** add `!$omp target update`
-
-Declare unified memory once, at module scope, so the implicit `tofrom`
-mapping is suppressed:
-
-```fortran
-!$omp requires unified_shared_memory
+```text
+NVFORTRAN-F-1277-OpenMP unified_shared_memory clause is used in the requires construct but the application is not compiled with -gpu=unified.
 ```
 
-Then write **compute directives only**:
+The same file without the line built in all three modes, so one source
+serves every mode.
+
+**What was run.** Every statement in this section that says "observed"
+comes from `nvfortran` 25.7-0 (NVIDIA HPC SDK 25.7) on an RTX 5070
+Laptop GPU (compute capability 12.0) under WSL 2, in `separate` and in
+`managed`, with the transfers read from the runtime's
+`NVCOMPILER_ACC_NOTIFY=3` output (one line per kernel launch and per
+data transfer). Other compiler versions were not run. **No run backs
+any statement about `unified`:** the test machine has no unified
+memory, and a program built with `-gpu=mem:unified` stops there at
+start-up with `Accelerator Fatal Error: The application was compiled
+with -gpu=unified, but this platform does not support Unified Memory.`
+For `unified` only the compile was observed: the same source built with
+`-gpu=mem:unified`, with and without the `requires` line.
+
+Without a `map` clause, an array referenced in a `target` region is
+mapped `tofrom` when it is not on the device already: in `separate`
+mode **doing nothing still copies**, on every call.
+
+#### `managed` or `unified` — compute directives only
+
+When `memory_mode` is `managed` or `unified`, write none of these, in
+the translated routine or at the caller:
+
+- `!$omp target data` / `!$omp end target data`
+- `!$omp target enter data` / `!$omp target exit data`
+- `map(...)` on any `target` construct
+- `!$omp target update`
+- `!$omp requires` (no mode writes it, see above)
+
+Write **compute directives only**:
 
 ```fortran
 !$omp target teams distribute parallel do collapse(3)
@@ -102,48 +128,82 @@ end do
 !$omp end target teams distribute parallel do
 ```
 
-**Why:** Under unified/managed memory, explicit `map` clauses trigger
-present-table bookkeeping (and, in managed mode, real `cudaMemcpy` of
-static/module arrays) on every kernel entry even when zero bytes need
-to move. Per-call mapping around hot kernels (called thousands of times
-per run) can cost seconds per module. `!$omp requires
-unified_shared_memory` tells the compiler all host data is already
-device-accessible, so implicit maps become no-ops.
+Observed in `managed` (`unified`: not run):
 
-**Anti-patterns (never in unified/managed mode):**
+- **Nothing moves for an array in managed memory.** A region with no
+  `map` clause that references an allocatable array, a pointer array
+  allocated with `allocate`, or an automatic array (`real(8) ::
+  tmp(n)` in a subroutine) printed no `upload` or `download` line, and
+  the result was right.
+- **A fixed-size array is not in managed memory.** `real(8) :: w(3)`
+  local to the routine, `real(8) :: f(1000)` in the main program and a
+  fixed-size module array were each copied to the device before the
+  region and back after it, on every call. The result was right.
+- **Neither is an array allocated in a file compiled without the
+  flag.** With the main program compiled by plain `nvfortran -O2` and
+  only the kernel's file by `-mp=gpu -gpu=cc120,mem:managed`, the main
+  program's allocatable array was copied both ways on every call. So
+  the GPU path compiles **every** project source with the same
+  `-mp=gpu -gpu=ccNN,mem:<mode>` flags
+  ([build-integration.md](build-integration.md#memory-mode)).
+- **Small transfers that stay:** a `reduction` scalar moves (8 bytes
+  each way), and a module allocatable that the region references by
+  name uploads its descriptor (`variable=descriptor`, 128 bytes for a
+  rank-1 array) on each call; its data does not move.
+- **A data region adds nothing.** `!$omp target data map(tofrom: u,
+  u_new)` around three calls moved no data, and the result was right
+  with and without it.
+- **`!$omp target update` stops the program.** `!$omp target update
+  from(u_new)` on a managed array ended the run on the test machine
+  with `Accelerator Fatal Error: call to cuMemPrefetchAsync returned
+  error 101 (CUDA_ERROR_INVALID_DEVICE): Invalid device`.
+
+**Anti-patterns (never in `managed` or `unified` mode):**
 
 ```fortran
-! BAD — per-call data region on a hot kernel
+! BAD — data region on a kernel: moves nothing in managed memory
 !$omp target data map(to: uh, hin) map(tofrom: h)
 !$omp target teams distribute parallel do
   ...
 !$omp end target teams distribute parallel do
 !$omp end target data
 
-! BAD — explicit map(from:) of a prognostic field every call
+! BAD — explicit map(from:) of a prognostic field
 !$omp target teams distribute parallel do map(from: h)
 ```
 
-After Phase 4c, lint translated files when mode is not `separate`
-(repeat for each `{parent}/openmp/*_openmp.f90` file):
+After Phase 4c, lint each translated file; no output means clean. In
+sibling mode that is each `{parent}/openmp/*_openmp.f90`; in inline
+mode, the original file you edited:
+
 ```bash
-grep -nE '!\$omp (target data|target enter data|target exit data|target update)|map *\(' \
+# every memory mode
+grep -niE '^ *!\$omp.*\brequires\b' \
+  src/physics/openmp/compute_kernel_openmp.f90
+# managed and unified only
+grep -niE '^ *!\$omp.*\b(target +data|target +enter +data|target +exit +data|target +update|map *\()' \
   src/physics/openmp/compute_kernel_openmp.f90
 ```
-Or search all sibling trees:
+
+Sibling mode, every tree at once (same two rules):
+
 ```bash
 find . -path '*/openmp/*_openmp.f90' -print0 | \
-  xargs -0 grep -nE '!\$omp (target data|target enter data|target exit data)|map *\('
+  xargs -0 grep -niE '^ *!\$omp.*\brequires\b'
+find . -path '*/openmp/*_openmp.f90' -print0 | \
+  xargs -0 grep -niE '^ *!\$omp.*\b(target +data|target +enter +data|target +exit +data|target +update|map *\()'
 ```
-Revise if matches appear. Ensure `!$omp requires
-unified_shared_memory` is present in unified/managed-mode files.
+
+Remove every line a command prints, then run it again. Phase 4d then
+checks at run time that no array moves (its array-transfer count).
 
 #### `separate` — explicit data management
 
-When `memory_mode` is `separate`, you must manage residency. **Hoist
-data regions to the widest stable scope** — e.g. once around the
-timestep loop or at allocation — not around every inner kernel called
-inside a hot loop.
+When `memory_mode` is `separate`, the translated routine carries
+compute directives and the **caller** owns residency: one `!$omp target
+data` region around the loop that calls the routine, not around every
+kernel inside it. Phase 4e writes that region; the routine needs no
+change for it.
 
 ```fortran
 ! GOOD — hoisted outside the per-timestep kernel calls
@@ -168,11 +228,80 @@ end subroutine
 | `map(from:x)` | GPU → CPU | Write-only on GPU |
 | `map(tofrom:x)` | Both ways | Read-write on GPU (the implicit default) |
 | `map(alloc:x)` | Allocate only | Temporary GPU scratch |
-| `map(present,alloc:x)` | Must already be present | Nested regions / hoisted data |
 
-Inside a kernel nested in a hoisted `target data` region, arrays are
-found automatically in the device data environment — you do not need to
-re-`map` them. Use `map(present,alloc: x)` only to assert presence.
+Observed in `separate`:
+
+- **Without a data region the routine is right and copies on every
+  call.** Three calls of a routine with two 8000-byte array arguments
+  and no `map` clause uploaded and downloaded both arrays three times,
+  the `intent(in)` one included. That is how the standalone test runs.
+- **Inside a data region the routine copies nothing.** With `!$omp
+  target data map(tofrom: u, u_new)` around the three calls, the arrays
+  went up once at the region's start and came back once at its end.
+- **`map(present, alloc: x)` does not compile.** `nvfortran` 25.7
+  rejects the `present` modifier (`map(present, alloc: x)`,
+  `map(present, to: x)`) with `NVFORTRAN-S-0034-Syntax error at or
+  near :`. Write no `present` modifier; an array inside a data region
+  needs no clause on the kernel.
+- **A host statement inside the region sees stale data.** Between the
+  region's start and its end the host copy of a mapped array is not
+  updated by the device, and the device copy is not updated by the
+  host. With `u = u_new` left as a host statement between the calls,
+  three steps of `u_new = u + 1` ended with `u = 0.0`, its initial
+  value, instead of `3.0`, and the program exited 0.
+
+So, for the caller's loop (Phase 4e, "Data region at the caller"):
+
+1. Put `!$omp target data map(tofrom: ...)` before the loop and `!$omp
+   end target data` after it, naming every array the routine's `target`
+   regions reference. `tofrom` is right for each of them; it costs one
+   copy at each end of the region.
+2. For each statement inside the loop that reads or writes one of those
+   arrays, other than the call itself:
+   - an assignment or a loop over the arrays becomes a `target` loop
+     (observed: right result, each array uploaded once and downloaded
+     once for the three calls):
+     ```fortran
+     !$omp target teams distribute parallel do
+     do i = 0, n-1
+       u(i) = u_new(i)              ! was: u = u_new
+     end do
+     !$omp end target teams distribute parallel do
+     ```
+   - a statement that cannot run on the device (I/O, a call into a
+     library) keeps its place, with `!$omp target update from(x)`
+     before it for each mapped array it reads and `!$omp target update
+     to(x)` after it for each mapped array it writes (observed: right
+     result; each directive copies the whole array each time it runs).
+3. Write every line these steps add inside an `#ifdef {INCLUDE_GUARD}`
+   branch, and leave each original statement in the `#else` branch, so
+   the CPU build compiles the code it compiled before. The `#` of each
+   preprocessor line stands in column 1. Sibling mode:
+   ```fortran
+   #ifdef USE_OPENMP
+     !$omp target data map(tofrom: u, u_new)
+   #endif
+     do step = 1, nsteps
+   #ifdef USE_OPENMP
+       call advance_openmp(u, u_new, n)
+       !$omp target teams distribute parallel do
+       do i = 0, n-1
+         u(i) = u_new(i)
+       end do
+       !$omp end target teams distribute parallel do
+   #else
+       call advance(u, u_new, n)
+       u = u_new
+   #endif
+     end do
+   #ifdef USE_OPENMP
+     !$omp end target data
+   #endif
+   ```
+   The loop index (`i` here) is an integer the caller declares. In
+   inline mode the call has one name on both paths and stays outside
+   the guard; the guarded lines are the data region and each rewritten
+   statement.
 
 **Never** put `map(to:)`/`map(tofrom:)` on a `target teams distribute
 parallel do` that is called inside a hot loop — that is a per-iteration
@@ -318,9 +447,11 @@ the open and close directive in the same edit.**
 
 Arrays referenced inside a `target` region are implicitly mapped
 `tofrom` if not otherwise specified. In `separate` mode that means a
-naive kernel silently copies arrays in **and** out on every call. Hoist
-a `target data` region, or in unified/managed mode add `!$omp requires
-unified_shared_memory` so implicit maps become no-ops.
+naive kernel silently copies arrays in **and** out on every call: put
+the `target data` region around the caller's loop (Phase 4e). In
+`managed` mode an array in managed memory does not move and needs
+nothing; a fixed-size array is still copied on every call. See
+[Map Clauses — Memory-Mode Policy](#map-clauses--memory-mode-policy).
 
 ### 3. External library flags
 
@@ -362,9 +493,12 @@ detection, not `ifeq ($(FC),nvfortran)`:
 
 ```makefile
 ifneq (,$(findstring nvfortran,$(FC)))
-  FFLAGS += -mp=gpu -gpu=cc80
+  FFLAGS += -mp=gpu -gpu=cc$(GPU_CC),mem:$(MEMORY_MODE)
 endif
 ```
+
+`GPU_CC` and `MEMORY_MODE` are the build file's variables from
+[build-integration.md](build-integration.md#makefile-patterns).
 
 ### 7. `default(none)` requires explicit data-sharing
 
@@ -377,9 +511,10 @@ variables explicitly or omit `default(none)`.
 
 When `memory_mode` is `separate` and a kernel is nested inside a
 hoisted `target data` region, the arrays are found automatically in the
-device data environment — do not re-`map` them. Use
-`map(present,alloc: x)` only to assert presence. In `unified`/`managed`
-mode, omit data regions entirely.
+device data environment — do not re-`map` them, and do not write the
+`present` modifier: `nvfortran` 25.7 rejects `map(present, alloc: x)`
+as a syntax error. In `managed`/`unified` mode, omit data regions
+entirely.
 
 ### 9. Derived types on the GPU boundary
 
@@ -420,9 +555,14 @@ explicit mapping at hoisted scope:
 !$omp target exit data map(delete: module_array)
 ```
 
-In `unified`/`managed` mode, do not add enter/exit data — residency is
-handled by the memory system (with `!$omp requires
-unified_shared_memory`).
+Observed in `separate` on `nvfortran` 25.7: with the `enter data`
+directive a module allocatable was uploaded once for three calls of a
+kernel that references it by name; without it, it was uploaded and
+downloaded on each call.
+
+In `managed`/`unified` mode, do not add enter/exit data: a module
+allocatable is in managed memory and its data does not move (observed
+in `managed`; `unified` not run).
 
 ### 11. Floating-point precision
 

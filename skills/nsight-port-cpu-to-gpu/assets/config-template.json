@@ -1,7 +1,8 @@
 {
-  "schema_version": "6.0.0",
+  "schema_version": "6.1.0",
   "source_dir": "",
   "from_lang": "fortran",
+  "source_dialect": "",
   "to_lang": "fortran",
   "framework": "openacc",
   "memory_mode": "managed",

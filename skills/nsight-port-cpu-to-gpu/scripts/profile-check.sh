@@ -5,7 +5,8 @@
 # Profile environment check.
 # Usage: profile-check.sh [flavor-id]
 #   flavor-id defaults to fortran-openacc (manifest.id)
-#   e.g. fortran-openacc, cpp-cuda, fortran-openmp, cpp-kokkos
+#   e.g. fortran-openacc, cpp-cuda, fortran-openmp, cpp-kokkos, cpp-openacc,
+#   cpp-openmp, cpp-stdpar, fortran-stdpar, fortran-cuda
 #   nested path also works: fortran/openacc
 # Exits 0 if basic tools exist; warns on CPU sampling / NVTX issues.
 # python3 + sqlite3 is a hard requirement (nsys Round 0).
@@ -136,18 +137,33 @@ else
     warn "Cannot read $PARANOID_FILE"
 fi
 
+# Search the directory above the compiler's bin, then one level higher
+# unless that is "/" (the HPC SDK keeps the library under
+# <release>/cuda/<version>/targets/<arch>/lib, two levels above
+# compilers/bin). "|| true": find exits 1 on any unreadable directory, which
+# under pipefail would end this script before its Result line.
+find_sdk_lib() {   # find_sdk_lib <compiler-bin-dir> <library-file-name>
+    local up1 up2 hit
+    up1=$(cd "$1/.." 2>/dev/null && pwd) || return 0
+    hit=$(find "$up1" -maxdepth 6 -name "$2" \( -type f -o -type l \) 2>/dev/null | head -1 || true)
+    up2=$(dirname "$up1")
+    if [ -z "$hit" ] && [ "$up2" != / ]; then
+        hit=$(find "$up2" -maxdepth 6 -name "$2" \( -type f -o -type l \) 2>/dev/null | head -1 || true)
+    fi
+    printf '%s\n' "$hit"
+}
+
 echo ""
 echo "--- NVTX link hints ---"
 if command -v "$COMPILER" > /dev/null 2>&1; then
+    SDK_BIN=$(dirname "$(command -v "$COMPILER")")
     NVTX3=$("$COMPILER" -print-file-name=libnvtx3interop.so 2>/dev/null || true)
     if [ -z "$NVTX3" ] || [ ! -f "$NVTX3" ]; then
-        SDK_BIN=$(dirname "$(command -v "$COMPILER")")
-        NVTX3=$(find "$SDK_BIN"/.. -name libnvtx3interop.so -type f 2>/dev/null | head -1)
+        NVTX3=$(find_sdk_lib "$SDK_BIN" libnvtx3interop.so)
     fi
     LEGACY=$("$COMPILER" -print-file-name=libnvToolsExt.so 2>/dev/null || true)
     if [ -z "$LEGACY" ] || [ ! -f "$LEGACY" ]; then
-        SDK_BIN=$(dirname "$(command -v "$COMPILER")")
-        LEGACY=$(find "$SDK_BIN"/.. -name libnvToolsExt.so -type f 2>/dev/null | head -1)
+        LEGACY=$(find_sdk_lib "$SDK_BIN" libnvToolsExt.so)
     fi
     if [ -n "$NVTX3" ] && [ -f "$NVTX3" ]; then
         echo "  [OK]   libnvtx3interop: $NVTX3"

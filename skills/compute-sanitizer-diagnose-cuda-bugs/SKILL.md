@@ -1,6 +1,6 @@
 ---
 name: compute-sanitizer-diagnose-cuda-bugs
-description: Detect and diagnose CUDA correctness bugs with NVIDIA Compute Sanitizer. Routes GPU memory errors, shared-memory data races, uninitialized-memory reads, and synchronization/barrier bugs to the right sub-tool (memcheck, racecheck, initcheck, synccheck) and explains how to build, run, and read the report. Use when debugging illegal memory access, out-of-bounds, misaligned access, leaks, WAW/WAR/RAW races, __shared__ hazards, uninitialized reads, garbage results, hangs, divergent __syncthreads/__syncwarp, or cuda::barrier / wgmma issues. Do NOT use for host/CPU-side bugs (use valgrind or AddressSanitizer) or global-memory data races (out of scope). Trigger keywords - compute-sanitizer, memcheck, racecheck, initcheck, synccheck, CUDA memory error, OOB, race condition, uninitialized memory, __syncthreads, barrier, deadlock.
+description: Detect and diagnose CUDA correctness bugs with NVIDIA Compute Sanitizer. Routes GPU memory errors, shared-memory data races, uninitialized-memory reads, and synchronization/barrier bugs to the right sub-tool (memcheck, racecheck, initcheck, synccheck) and explains how to build, run, and read the report. Use when debugging illegal memory access, out-of-bounds, misaligned access, leaks, WAW/WAR/RAW races, __shared__ hazards, uninitialized reads, garbage results, hangs, divergent __syncthreads/__syncwarp, or cuda::barrier / wgmma issues. Covers kernels built by nvcc, by NVIDIA HPC compilers (OpenACC, OpenMP offload, stdpar, CUDA Fortran), by Kokkos, and from Python (Numba, CuPy, PyTorch). Do NOT use for host/CPU-side bugs (use valgrind or AddressSanitizer) or global-memory data races (out of scope). Trigger keywords - compute-sanitizer, memcheck, racecheck, initcheck, synccheck, CUDA memory error, OOB, race condition, uninitialized memory, __syncthreads, barrier, deadlock.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: "Mohamed Tarek <mtarek@nvidia.com>"
@@ -16,6 +16,8 @@ metadata:
   languages:
     - cuda
     - cpp
+    - fortran
+    - python
   domain: devtools
 ---
 
@@ -84,6 +86,18 @@ A Compute Sanitizer report on stdout/stderr with this structure:
 `N == 0` = clean *for that tool*; `N > 0` = each block localizes one error by
 `file:line`, thread, and block.
 
+## Toolchain Check (before routing)
+
+The build commands in this file assume `nvcc`. If the kernels come from any
+toolchain below, read `references/toolchains.md` **first**: the build flag for
+`file:line` differs, and three routing rows change.
+
+| Kernels built by | Signs in the project |
+|---|---|
+| NVIDIA HPC compilers (`nvfortran`, `nvc++`, `nvc`) | `-acc`, `-mp=gpu`, `-stdpar`, `-cuda`; `!$acc`, `#pragma acc`, `omp target`, `.cuf` files |
+| Kokkos | `nvcc_wrapper`, `Kokkos::parallel_for` |
+| Python | `compute-sanitizer python ...`; Numba, CuPy, PyTorch |
+
 ## Route the Symptom to a Tool
 
 | Symptom in the report / behavior | Tool | Read before running |
@@ -101,7 +115,8 @@ universal workflow) when the symptom is genuinely ambiguous or unknown.
 ## Instructions: universal workflow (applies to every tool)
 
 1. **Build for attribution**: `nvcc -lineinfo -o app app.cu` so reports carry
-   `file:line`. (Host backtraces: add `-Xcompiler -rdynamic`.)
+   `file:line`. (Host backtraces: add `-Xcompiler -rdynamic`.) Not `nvcc`: use
+   the flag from `references/toolchains.md`.
 2. **Pick the tool.** If you already know the bug class, run *that* tool
    directly. If the class is unknown/ambiguous, triage with memcheck first:
    racecheck / initcheck / synccheck all *assume the program is already
@@ -238,7 +253,8 @@ compute-sanitizer --generate-coredump yes ./app   # then: cuda-gdb -> target cud
 
 ## Troubleshooting
 
-- **No `file:line` in reports** → rebuild with `nvcc -lineinfo`.
+- **No `file:line` in reports** → rebuild with `nvcc -lineinfo`; for any other
+  toolchain, the flag in `references/toolchains.md`.
 - **racecheck/initcheck/synccheck give noisy or garbage output** → you are
   likely on a `-fdevice-sanitize=memcheck` binary; rebuild vanilla `-lineinfo`.
 - **`compute-sanitizer: command not found`** → add the CUDA Toolkit `bin/` to
@@ -268,3 +284,7 @@ flag, annotated output, log-grep recipes, limitations):
 - `references/initcheck.md` — uninitialized reads, unused-memory audit, address spaces
 - `references/synccheck.md` — barrier divergence, invalid args, wgmma, cuda::barrier
 - `references/changelog.md` — check installed version vs release notes; map a symptom to a fixed bug / added feature and advise upgrade
+
+One file is cross-cutting rather than per-tool:
+
+- `references/toolchains.md` — kernels not built with `nvcc`: build flags for NVIDIA HPC compilers, Kokkos, Numba, CuPy; `--language fortran`; memory pools; routing changes for directive code

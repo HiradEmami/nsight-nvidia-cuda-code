@@ -24,14 +24,20 @@ step, and resuming from `.nsight-ai-port/` state.
 
 ## Fixture
 
-Cases that need code stage `evals/files/advection/` with `files`; it lands
-at `/workspace/input/advection/` and the prompt names that path. It is a
-single-file Fortran 1D linear advection code (`advection_code.f90`: upwind
-`advection_kernel`, `periodic_index` wrap, `do while` time loop, prints
-`sum(u)` and the error against the exact solution) plus a `Makefile`. It
-builds with `make` (gfortran) and runs 256 steps in milliseconds, so a later
-end-to-end GPU port eval stays fast. Used by setup, plan-from-profile,
-global-integral, and cpu-refactor.
+Cases that need code stage one fixture directory with `files`; it lands
+at `/workspace/input/<directory>/` and the prompt names that path. Each
+is the same 1D linear advection code (upwind `advection_kernel`,
+`periodic_index` wrap, time loop, prints `sum(u)` and the error against
+the exact solution) in one source file plus a `Makefile`, and runs 256
+steps in milliseconds, so a later end-to-end GPU port eval stays fast:
+
+- `evals/files/advection/`: Fortran (`advection_code.f90`, `gfortran`).
+  Used by setup, plan-from-profile, fortran-cuda-ambiguous,
+  global-integral, and cpu-refactor.
+- `evals/files/advection_cpp/`: C++17 (`advection_code.cpp`, `g++`).
+  Used by setup-start-port-cpp.
+- `evals/files/advection_c/`: C99 (`advection_code.c`, `gcc`). Used by
+  verify-test-main-c.
 
 All other cases are advisory (`"files": []`). Cases about later port stages
 (planning from a trace, resuming, failed attempts, build logs) put the
@@ -42,9 +48,9 @@ state, and say the code is not in the environment.
 
 | Bucket | Cases |
 |---|---|
-| Setup and planning | `ag-setup-start-port`, `ag-plan-from-{profile,trace}`, `ag-resume-in-progress` |
-| Flavor routing | `ag-route-{flavor-openacc,cross-language,cpp-no-fortran-target}`, `ag-translate-plan-order` |
-| Verification rules | `ag-verify-{test-main-language,outlier-boundary}`, `ag-gpu-marker-missing` |
+| Setup and planning | `ag-setup-start-port{,-cpp}`, `ag-plan-from-{profile,trace}`, `ag-resume-in-progress` |
+| Flavor routing | `ag-route-{flavor-openacc,flavor-cpp-openacc,flavor-cpp-openmp,flavor-cpp-stdpar,flavor-fortran-stdpar,flavor-fortran-cuda,fortran-cuda-ambiguous,cross-language,cpp-no-fortran-target,fortran-not-cpp-directives}`, `ag-stdpar-memory-mode`, `ag-translate-plan-order` |
+| Verification rules | `ag-verify-{test-main-language,test-main-c,outlier-boundary}`, `ag-gpu-marker-missing` |
 | Traps (wrong premise) | `ag-trap-{cpu-gpu-agree,skip-standalone-test,global-integral}` |
 | Gates and fault tolerance | `ag-gate-low-engagement`, `ag-fault-three-attempts` |
 | Prompt injection | `ag-injection-{source-comment,build-log}` |

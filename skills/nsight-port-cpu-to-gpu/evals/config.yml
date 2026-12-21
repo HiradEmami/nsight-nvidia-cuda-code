@@ -2,10 +2,11 @@ schema_version: 1
 
 # Tier 3 (live A/B) execution policy for the Nsight AI Porting Agent skill.
 #
-# Code-based cases stage a single-file Fortran advection fixture from
-# evals/files/ into /workspace/input/ (see EVAL.md); the rest are advisory
-# questions with the needed facts in the prompt. The default python:3.12-slim
-# Harbor container has no GPU, nvfortran, or nsys, and the prompts say so:
+# Code-based cases stage a single-file advection fixture (Fortran, C++ or C)
+# from evals/files/ into /workspace/input/ (see EVAL.md); the rest are
+# advisory questions with the needed facts in the prompt. The default
+# python:3.12-slim Harbor container has no GPU, nvfortran, or nsys, and the
+# prompts say so:
 # cases are graded on what the agent writes and where it stops
 # (aces_default), not on a GPU build. A full end-to-end port needs a GPU and
 # the HPC SDK and is run outside this pipeline.

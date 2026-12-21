@@ -135,7 +135,7 @@ verifies nothing.
 
 3. **Write test program** — in the **original language** (see
    [Test `main` must be in the original language](../../../references/verification-guide.md#test-main-must-be-in-the-original-language)),
-   which here is C++:
+   which here is C++ (C in a C project: [c-sources.md](../c-sources.md)):
    `src/physics/kokkos/test/test_{function}/test_{function}.cpp`
 
    ```cpp
@@ -215,7 +215,9 @@ verifies nothing.
 
    For **Make**: add a target that compiles the test with
    `nvcc_wrapper`, the Kokkos include/lib, `-std=c++17
-   --extended-lambda --expt-relaxed-constexpr`, and `-DUSE_KOKKOS`,
+   --extended-lambda --expt-relaxed-constexpr`, the detected
+   `-arch=sm_NN` and `-DUSE_KOKKOS` (the `CXX` and `CXXFLAGS` of the
+   [Make pattern](build-integration.md#make-patterns)),
    referencing the original `.cpp` in-tree (do NOT copy it).
 
    The test target must compile under the GPU build path (with
@@ -593,10 +595,11 @@ calls.
    `{parent}/kokkos/*.cpp` with the Kokkos package and C++17. For
    CMake use `find_package(Kokkos REQUIRED)` and link
    `Kokkos::kokkos`. For the `nvcc_wrapper` path add
-   `-std=c++17 --extended-lambda --expt-relaxed-constexpr`. The
-   compute capability is chosen by the Kokkos build (`Kokkos_ARCH_*`)
-   — detect the actual GPU rather than copying a hardcoded arch (see
-   build-integration.md).
+   `-std=c++17 --extended-lambda --expt-relaxed-constexpr`. With
+   CMake the compute capability is the one the Kokkos build chose
+   (`Kokkos_ARCH_*`); a Make build passes `-arch=sm_NN` itself, from
+   the detected compute capability — detect the actual GPU rather
+   than copying a hardcoded arch (see build-integration.md).
    **Never** apply Kokkos/CUDA device flags to external/third-party
    libraries.
 

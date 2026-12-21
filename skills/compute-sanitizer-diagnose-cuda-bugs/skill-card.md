@@ -30,6 +30,7 @@ Mitigation: Review and scan skill before deployment. <br>
 - [initcheck reference](references/initcheck.md) <br>
 - [synccheck reference](references/synccheck.md) <br>
 - [changelog reference](references/changelog.md) <br>
+- [toolchains reference](references/toolchains.md) <br>
 - [Compute Sanitizer Release Notes](https://docs.nvidia.com/compute-sanitizer/ReleaseNotes/index.html) <br>
 - [CUDA Toolkit Release Notes](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html) <br>
 

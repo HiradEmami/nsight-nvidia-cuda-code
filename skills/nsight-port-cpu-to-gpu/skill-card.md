@@ -1,5 +1,5 @@
 ## Description: <br>
-Guide an agent through GPU-accelerating a codebase: setup interview, flavor-specific translation (Fortran OpenACC, Fortran OpenMP, C++ CUDA, C++ Kokkos), and NVIDIA Nsight Systems (nsys) profile-guided orchestration. <br>
+Guide an agent through GPU-accelerating a codebase: setup interview, flavor-specific translation (Fortran OpenACC, Fortran OpenMP, Fortran do concurrent, Fortran CUDA (CUDA Fortran), C++ CUDA, C++ Kokkos, C++ OpenACC, C++ OpenMP offload, C++ standard parallelism), and NVIDIA Nsight Systems (nsys) profile-guided orchestration. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 CC-BY-4.0 AND Apache 2.0 <br>
 ## Use Case: <br>
-Developers and engineers porting HPC applications (Fortran or C++) to GPU use it to run a setup interview, profile with Nsight Systems, and translate and verify code with OpenACC, OpenMP, CUDA, or Kokkos. <br>
+Developers and engineers porting HPC applications (Fortran, C or C++) to GPU use it to run a setup interview, profile with Nsight Systems, and translate and verify code with OpenACC, OpenMP, CUDA, CUDA Fortran, Kokkos, or standard parallelism (C++ stdpar, Fortran do concurrent). <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -94,7 +94,7 @@ Publication Recommendation: Recommended for publication based on the completed e
 A partial dimension was calculated from only the available configured signals; review the detailed report before relying on it.
 
 ## Skill Version(s): <br>
-6.0.0 (source: frontmatter) <br>
+6.1.0 (source: frontmatter) <br>
 
 ## Ethical Considerations: <br>
 NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse. <br>

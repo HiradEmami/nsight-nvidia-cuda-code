@@ -1,0 +1,13 @@
+{
+  "id": "fortran-cuda",
+  "from_lang": "fortran",
+  "to_lang": "fortran",
+  "framework": "cuda",
+  "status": "complete",
+  "display_name": "Fortran + CUDA Fortran",
+  "compiler": "nvfortran",
+  "supports_memory_mode": true,
+  "memory_note": "separate or managed; unified (-gpu=mem:unified) builds but was not verified: on the test platform (WSL 2) its programs stop at start-up",
+  "kernel_extension": ".cuf",
+  "gpu_flag_note": "nvfortran: -cpp -cuda -gpu=ccNN,mem:separate|managed on every Fortran source of the GPU path (kernels in .cuf files). C sources keep the project's C compiler. The CPU path never compiles a .cuf file."
+}

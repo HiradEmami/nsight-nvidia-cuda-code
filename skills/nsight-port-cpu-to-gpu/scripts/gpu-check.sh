@@ -3,16 +3,20 @@
 # Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 # GPU environment check for Nsight AI Porting Agent.
-# Usage: gpu-check.sh [flavor-id]
+# Usage: gpu-check.sh [flavor-id] [compiler]
 #   flavor-id defaults to fortran-openacc (manifest.id)
-#   e.g. fortran-openacc, cpp-cuda, fortran-openmp, cpp-kokkos
+#   e.g. fortran-openacc, cpp-cuda, fortran-openmp, cpp-kokkos, cpp-openacc,
+#   cpp-openmp, cpp-stdpar, fortran-stdpar, fortran-cuda
 #   nested path also works: fortran/openacc
+#   compiler, if given, is checked in place of the manifest's "compiler"
+#   (a C project whose pack builds C sources: that C compiler, e.g. nvc)
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 FLAVOR="${1:-fortran-openacc}"
+COMPILER_ARG="${2:-}"
 
 resolve_manifest() {
     local flavor="$1" m
@@ -75,6 +79,9 @@ COMPILER=$(read_manifest_key compiler)
 DISPLAY=$(read_manifest_key display_name)
 STATUS=$(read_manifest_key status)
 COMPILER=${COMPILER:-nvfortran}
+if [ -n "$COMPILER_ARG" ]; then
+    COMPILER="$COMPILER_ARG"
+fi
 DISPLAY=${DISPLAY:-$FLAVOR}
 STATUS=${STATUS:-unknown}
 

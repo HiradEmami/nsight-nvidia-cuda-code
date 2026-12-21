@@ -7,6 +7,7 @@
   "display_name": "Fortran + OpenMP offload",
   "compiler": "nvfortran",
   "supports_memory_mode": true,
+  "memory_note": "separate or managed; unified (-gpu=mem:unified) builds but was not verified: on the test platform (WSL 2) its programs stop at start-up",
   "supports_inline_translation": true,
   "gpu_flag_note": "nvfortran: -mp=gpu (never -fopenmp). gfortran: -fopenmp -foffload=nvptx-none."
 }
