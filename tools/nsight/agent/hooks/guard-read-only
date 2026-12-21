@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""PreToolUse hook (Codex apply_patch) — a role without Edit or Write edits no files.
+
+A Claude role's `tools:` frontmatter withholds Edit and Write from propose, verify, adversary,
+nsight-review and nsight-notify. A Codex subagent has every tool its parent has, so this hook refuses
+an apply_patch from a subagent whose definition (/etc/claude-code/.claude/agents/<role>.md, the
+file the Codex agent is generated from) lists neither. The main thread's calls name no agent_type and
+pass, as do roles whose definition lists no tools.
+
+A guard-rail, not a boundary: a shell command can still write, and the role's Stop checks the
+branch and tree it leaves.
+
+Registered in the Codex config. Fail-open: an unreadable payload or definition prints nothing and
+the call runs.
+"""
+import os
+import re
+from pathlib import Path
+
+from _nsight_hookio import deny, hook_payload, payload_role
+
+AGENTS_DIR = Path(os.environ.get('NSIGHT_AGENTS_DIR', '/etc/claude-code/.claude/agents'))
+_TOOLS = re.compile(r'^tools:\s*(.*)$', re.M)
+
+
+def read_only(role):
+    """Whether `role`'s definition lists tools and neither Edit nor Write among them."""
+    if not re.fullmatch(r'[a-z][a-z0-9-]*', role):
+        return False
+    try:
+        text = (AGENTS_DIR / f'{role}.md').read_text()
+    except OSError:
+        return False
+    front = text.split('\n---', 1)[0] if text.startswith('---') else ''
+    match = _TOOLS.search(front)
+    if not match:
+        return False
+    tools = {t.strip() for t in match[1].split(',')}
+    return not tools & {'Edit', 'Write', 'MultiEdit'}
+
+
+def main():
+    payload = hook_payload()
+    role = payload_role(payload)
+    if payload.get('tool_name') != 'apply_patch' or not role or not read_only(role):
+        return
+    deny(f'Refused: the {role} role edits no files. Write under .nsight/ with the shell, and leave '
+         'source changes to apply.')
+
+
+if __name__ == '__main__':
+    main()

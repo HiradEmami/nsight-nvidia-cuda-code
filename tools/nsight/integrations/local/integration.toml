@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name = "local"
+description = "This machine's GPUs: a per-session host broker runs each job in a container of the job environment, with no network"
+
+[host]
+session = "host/session"
+
+[configure]
+command = "local"
+handler = "host/configure"
+flags = ["--image"]
+
+[broker]
+state = "local/sessions"
+share_files = ["probed.json", "probe.log"]
+
+[substrate]
+kind = "local"
+hint = "the host's GPU, in a container of the job environment with no network"
+detects_gpu = true
+
+[status]
+run = "host/status"

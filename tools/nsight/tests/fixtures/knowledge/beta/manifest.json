@@ -1,0 +1,25 @@
+{
+  "_comment": "Test fixture domain. Its role->topics map differs from alpha's on purpose: verify maps to a DIFFERENT topic, which is what proves the cycle's domain supplies its own mapping.",
+  "description": "BETA-SELECTOR test domain \u2014 the one a cycle's proposal names, with a role map that differs from alpha's.",
+  "roles": {
+    "propose": [
+      "three"
+    ],
+    "apply": [
+      "three"
+    ],
+    "verify": [
+      "three"
+    ],
+    "adversary": [
+      "three"
+    ]
+  },
+  "intents": {
+    "refactor": {
+      "apply": [
+        "four"
+      ]
+    }
+  }
+}

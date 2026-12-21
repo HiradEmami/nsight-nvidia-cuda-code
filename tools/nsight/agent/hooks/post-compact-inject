@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+SessionStart[compact] hook for Nsight AI Agent sessions.
+
+Fires after context compaction. Injects, as additionalContext, the session
+config block every role starts with (.nsight/session.yaml, the environment image with what a
+job gets, the integrations in .nsight/host.json), .nsight/goal.md, the open-obligation
+frontier folded from .nsight/events.jsonl, and the session branch's git log, so the agent has
+the session's state again without re-reading it.
+"""
+import subprocess
+
+from _nsight_hookio import emit_context, hook_payload
+from _nsight_fold import git_root, read_events
+from _nsight_hooklib import frontier_text
+from _nsight_session_block import config_block
+
+
+def main():
+    # The session config block every role starts with: session.yaml, the environment image
+    # with what a job gets, and the integrations.
+    # Everything is read from the session's root: the orchestrator may have cd'd below it.
+    root = git_root()
+    names = ['session.yaml', 'environment.json', 'host.json']
+    parts = ([config_block(root, names)]
+             if any((root / '.nsight' / n).exists() for n in names) else [])
+
+    # goal.md is the orchestrator's private mission file. Only the orchestrator runs
+    # long enough to compact (subagents are short-lived, single-task), so re-injecting
+    # it here restores the orchestrator's objective + stopping criteria after a compact.
+    goal_path = root / '.nsight' / 'goal.md'
+    if goal_path.exists():
+        parts.append(
+            '=== .nsight/goal.md (your session objective + stopping criteria — orchestrator-owned) ===\n'
+            + goal_path.read_text().strip()
+        )
+
+
+    # The workflow frontier, as nsight-frontier prints it: derived by folding the event log —
+    # there is no materialized state to read.
+    try:
+        frontier = frontier_text(read_events(root), root)
+        if frontier:
+            parts.append('=== Workflow frontier (as nsight-frontier prints it) ===\n' + frontier)
+    except Exception:
+        pass
+
+    try:
+        result = subprocess.run(
+            ['git', 'log', '--oneline', 'origin/HEAD..HEAD'],
+            capture_output=True, text=True
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            parts.append(
+                '=== Session commits (work completed this session) ===\n'
+                + result.stdout.strip()
+            )
+    except Exception:
+        pass
+
+    emit_context(hook_payload(), 'SessionStart', parts)
+
+
+if __name__ == '__main__':
+    main()

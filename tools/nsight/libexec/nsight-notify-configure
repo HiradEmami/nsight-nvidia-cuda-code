@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""usage: nsight configure notify [--preset NAME] [--host H] [--port N] [--security starttls|ssl|none]
+                             [--user U] [--no-login] [--to ADDR] [--from ADDR] [--from-name NAME]
+                             [--max-messages N] [--secret-stdin] [--no-check] [--test] [--show]
+
+Set up operator email: the agent's notifications go to --to through your own SMTP server. A preset
+(--preset gmail, ...) fills in a known server; the other flags override it, and what a later run does
+not name is kept. The settings are kept in ~/.nsight/credentials/notify/notify.json (private) and read
+only by the session's notify broker on the host; the agent never sees them and can send only to --to.
+
+A server that wants a login takes --user and a password (--secret-stdin reads it; for Gmail use an
+app password). A later run keeps the saved login: --no-login drops it, to move to a server that wants
+none (a login is refused on a connection with no encryption). The server is checked before saving
+(--no-check skips that): a rejected login is refused, an unreachable server saves with a warning. --test sends a message to --to. --show prints
+the saved settings without the password. Without a terminal, give every value as a flag.
+"""
+import getpass
+import os
+import sys
+from pathlib import Path
+
+import nsight_hostrec
+import nsight_integrations
+from nsight_notify import config, smtp
+
+NSIGHT_HOME = nsight_hostrec.nsight_home()
+VALUE_FLAGS = {"--preset": "preset", "--host": "host", "--port": "port", "--security": "security",
+               "--user": "user", "--to": "to", "--from": "from", "--from-name": "from_name",
+               "--max-messages": "max_messages"}
+
+
+def die(message):
+    print("nsight configure notify: %s" % message, file=sys.stderr)
+    sys.exit(1)
+
+
+def presets():
+    problems = []
+    dirs = [config.PRESETS] + nsight_integrations.discover(
+        nsight_integrations.default_roots(Path(nsight_integrations.__file__).parent)
+    ).contributions("notify.presets")
+    return config.load_presets(dirs, problems), problems
+
+
+def parse(args):
+    given, flags = {}, set()
+    it = iter(args)
+    for a in it:
+        if a in VALUE_FLAGS:
+            value = next(it, None)
+            if value is None:
+                die("%s needs a value" % a)
+            given[VALUE_FLAGS[a]] = value
+        elif a in ("--secret-stdin", "--no-check", "--test", "--show", "--no-login"):
+            flags.add(a)
+        else:
+            if a in ("-h", "--help"):
+                print(__doc__.strip())
+                sys.exit(0)
+            print("nsight configure notify: unknown option %r\n\n%s" % (a, __doc__.strip()), file=sys.stderr)
+            sys.exit(2)
+    return given, flags
+
+
+def ask(prompt, default=""):
+    hint = " [%s]" % default if default else ""
+    try:
+        value = input("  %s%s: " % (prompt, hint)).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        die("cancelled")
+    return value or default
+
+
+def main(args):
+    given, flags = parse(args)
+    try:
+        current = config.load(NSIGHT_HOME)
+    except config.NotifyConfigError:
+        current = None  # a broken file is replaced
+    if "--show" in flags:
+        if current is None:
+            print("operator email is not configured; run: %s" % config.FIX)
+        else:
+            for key, value in sorted(config.masked(current).items()):
+                print("  %-13s %s" % (key, value))
+        return 0
+
+    known, problems = presets()
+    for problem in problems:
+        print("nsight configure notify: %s" % problem, file=sys.stderr)
+    cfg = dict(current or {})
+    if "preset" in given:
+        preset = known.get(given["preset"])
+        if preset is None:
+            die("no preset %r; there are: %s" % (given["preset"], ", ".join(sorted(known))))
+        cfg.update({k: preset[k] for k in ("host", "port", "security")})
+    for key in ("host", "security", "user", "to", "from", "from_name"):
+        if key in given:
+            cfg[key] = given[key]
+    for key in ("port", "max_messages"):
+        if key in given:
+            try:
+                cfg[key] = int(given[key])
+            except ValueError:
+                die("--%s must be a number" % key.replace("_", "-"))
+
+    if "--no-login" in flags:
+        if "user" in given:
+            die("--no-login and --user together: give one")
+        cfg.pop("user", None)
+        cfg.pop("password", None)
+    if cfg.get("user") and cfg.get("security") == "none":
+        die("the saved login (%s) would travel in the clear on a connection with no encryption; "
+            "use --no-login to drop it, or --security starttls or ssl" % cfg["user"])
+
+    interactive = sys.stdin.isatty() and "--secret-stdin" not in flags
+    if interactive:
+        if "host" not in cfg:
+            print("  Servers: %s" % ", ".join(sorted(known)))
+            name = ask("Preset (or Enter to name the server yourself)")
+            if name in known:
+                cfg.update({k: known[name][k] for k in ("host", "port", "security")})
+            else:
+                cfg["host"] = ask("SMTP server")
+                port = ask("Port", "587")
+                if not port.isdigit():
+                    die("the port must be a number, got %r" % port)
+                cfg["port"] = int(port)
+                cfg["security"] = ask("Security (starttls, ssl or none)", "starttls")
+        if "to" not in cfg:
+            cfg["to"] = ask("Send notifications to (your address)")
+        if "user" not in cfg and cfg.get("security") != "none" and "--no-login" not in flags:
+            user = ask("Login (Enter if the server wants none)")
+            if user:
+                cfg["user"] = user
+    if "to" not in cfg:
+        die("--to is required (the address notifications go to)")
+    if "host" not in cfg:
+        die("--preset or --host is required")
+    cfg.setdefault("from", cfg.get("user") or cfg["to"])
+
+    if "--secret-stdin" in flags:
+        password = sys.stdin.readline().rstrip("\r\n")
+        if password:
+            cfg["password"] = password
+    elif cfg.get("user") and (interactive or "password" not in cfg):
+        if not sys.stdin.isatty():
+            die("--secret-stdin is required to give a login's password without a terminal")
+        prompt = ("  Password (Enter keeps the saved one): " if cfg.get("password")
+                  else "  Password (an app password for Gmail): ")
+        cfg["password"] = getpass.getpass(prompt) or cfg.get("password", "")
+    if cfg.get("user") and not cfg.get("password"):
+        die("a login needs a password (--secret-stdin)")
+    if not cfg.get("user"):
+        cfg.pop("user", None)
+        cfg.pop("password", None)
+
+    try:
+        cfg = config.save_check(cfg)
+        if "--no-check" not in flags:
+            try:
+                print("  %s accepts the connection." % smtp.check(cfg).split(":")[0])
+            except smtp.Unreachable as e:
+                print("  Warning: %s. Saving the settings anyway." % e)
+            except smtp.MailError as e:
+                die("%s; nothing was saved" % e)
+        config.save(NSIGHT_HOME, cfg)
+    except config.NotifyConfigError as e:
+        die(str(e))
+    print("  Mail settings saved: %s in %s" % (config.FILE, NSIGHT_HOME / "credentials" / "notify"))
+    print("  A running session uses these settings for its next message. A session that started "
+          "before email was set up needs its agent stopped and `nsight session resume` to learn of it.")
+
+    if "--test" in flags:
+        try:
+            smtp.send(cfg, smtp.build(cfg, "nsight: test message", text=(
+                "This is a test of nsight's operator email. If you can read it, notifications "
+                "from your sessions will arrive here.")))
+        except smtp.MailError as e:
+            die("the test message was not sent: %s" % e)
+        print("  A test message was sent to %s." % cfg["to"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

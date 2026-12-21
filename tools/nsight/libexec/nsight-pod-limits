@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The podman resource-limit flags for a session pod's containers, one per line.
+
+  nsight-pod-limits agent    the agent container's: memory, CPUs, pids
+  nsight-pod-limits proxy    the proxy container's (fixed, small)
+
+The agent's limits are the defaults below unless $NSIGHT_HOME/config.json says otherwise:
+  {"agent": {"memory": "8g", "cpus": 2, "pids": 4096}}
+memory is a size (digits and b, k, m or g), cpus a number of CPUs, pids a count; "none" for
+any of them is no limit. Memory is the container's whole allowance, swap included.
+
+Rootless podman can apply a limit only through a cgroup v2 controller the host delegates to
+the operator (memory, cpu, pids), and a container asking for one that is not delegated does
+not start. A limit the host cannot apply is left out; for the agent, a warning on stderr names
+it. A bad config.json is an error (exit 1): no flags, and the session does not start.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import nsight_hostrec
+
+NSIGHT_HOME = nsight_hostrec.nsight_home()
+CONFIG = NSIGHT_HOME / "config.json"
+
+AGENT_DEFAULTS = {"memory": "4g", "cpus": 4, "pids": 2048}
+# tinyproxy (a thread per client, MaxClients 100) and credproxy (a thread per request, 64).
+PROXY_LIMITS = {"memory": "512m", "cpus": 1, "pids": 256}
+# Each limit's cgroup controller.
+CONTROLLER = {"memory": "memory", "cpus": "cpu", "pids": "pids"}
+MEMORY_RE = re.compile(r"[1-9][0-9]*[bkmg]")
+
+
+def die(msg):
+    print("nsight: %s" % msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def agent_limits():
+    """The agent's limits: the defaults, overridden by config.json's "agent" object."""
+    limits = dict(AGENT_DEFAULTS)
+    try:
+        config = json.loads(CONFIG.read_text())
+    except FileNotFoundError:
+        return limits
+    except (OSError, ValueError) as e:
+        die("%s is unreadable: %s" % (CONFIG, e))
+    if not isinstance(config, dict) or not isinstance(config.get("agent", {}), dict):
+        die('%s must hold a JSON object, its "agent" setting an object' % CONFIG)
+    agent = config.get("agent", {})
+    unknown = set(agent) - set(AGENT_DEFAULTS)
+    if unknown:
+        die('%s: "agent" has settings nsight does not know: %s' % (CONFIG, ", ".join(sorted(unknown))))
+    for key, value in agent.items():
+        if value == "none":
+            limits[key] = None
+        elif key == "memory" and isinstance(value, str) and MEMORY_RE.fullmatch(value.lower()):
+            limits[key] = value.lower()
+        elif key == "cpus" and type(value) in (int, float) and value > 0:
+            limits[key] = value
+        elif key == "pids" and type(value) is int and value > 0:
+            limits[key] = value
+        else:
+            die('%s: "agent"."%s" must be %s, or "none": %r' % (CONFIG, key, {
+                "memory": "a size such as 4g or 512m", "cpus": "a positive number",
+                "pids": "a positive integer"}[key], value))
+    return limits
+
+
+def delegated_controllers():
+    """The cgroup controllers podman can use for this user's containers (empty when none)."""
+    try:
+        out = subprocess.run(["podman", "info", "--format", "json"], capture_output=True,
+                             text=True, timeout=60, stdin=subprocess.DEVNULL)
+        host = json.loads(out.stdout)["host"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return set()
+    if host.get("cgroupVersion") != "v2":
+        return set()  # rootless podman applies no limits on cgroup v1
+    return set(host.get("cgroupControllers") or [])
+
+
+def flags(limits, controllers):
+    """The podman flags for the limits the controllers can apply, and the ones they cannot."""
+    out, missing = [], []
+    for key, value in limits.items():
+        if value is None:
+            continue
+        if CONTROLLER[key] not in controllers:
+            missing.append(key)
+        elif key == "memory":
+            out += ["--memory=%s" % value, "--memory-swap=%s" % value]
+        elif key == "cpus":
+            out.append("--cpus=%s" % min(value, os.cpu_count() or value))
+        else:
+            out.append("--pids-limit=%d" % value)
+    return out, missing
+
+
+def main(argv):
+    if len(argv) != 1 or argv[0] not in ("agent", "proxy"):
+        print("usage: nsight-pod-limits agent|proxy", file=sys.stderr)
+        return 2
+    limits = agent_limits() if argv[0] == "agent" else PROXY_LIMITS
+    out, missing = flags(limits, delegated_controllers())
+    if missing and argv[0] == "agent":
+        print("nsight: warning: this host does not give your podman the cgroup controller%s for "
+              "the agent's %s limit%s; the agent runs without %s"
+              % ("s" if len(missing) > 1 else "", ", ".join(missing),
+                 "s" if len(missing) > 1 else "", "them" if len(missing) > 1 else "it"),
+              file=sys.stderr)
+    for f in out:
+        print(f)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,54 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# The pin's probe, once per image on a run node: what every job needs is there (bash, tar and
+# timeout, the image's CUDA toolkit, the tools bundle's nsys and ncu), and on a GPU (spec/gpu
+# present) a kernel is built, run, captured by nsys and exported to SQLite, and ncu collects
+# one counter of it. Writes the node's targets into the record: cuda_arch (the GPU's compute
+# capability, without the dot) and cpu_arch (what gcc's -march=native names here); and on a
+# GPU, counters ("yes", or why ncu read none). Its output is <record>/log; exits non-zero when
+# a check fails.
+set -u
+. "$(dirname "$0")/common.sh"
+if [ -d "$TOOLS/bin" ]; then export PATH="$TOOLS/bin:$PATH"; fi
+mkdir -p "$RECORD" || exit 92
+exec > "$RECORD/log" 2>&1 < /dev/null
+set -ex
+command -v bash tar timeout
+nvcc --version | tail -n 1
+for tool in nsys ncu; do
+    case "$(command -v "$tool")" in "$TOOLS"/*) ;; *) echo "$tool is not the tools bundle's"; exit 1 ;; esac
+done
+nsys --version
+ncu --version | tail -n 1
+if command -v ccache >/dev/null; then ccache --version | head -n 1; fi
+if command -v gcc >/dev/null; then
+    gcc -march=native -Q --help=target 2>/dev/null \
+        | awk '$1 == "-march=" { print $2; exit }' > "$RECORD/cpu_arch"
+fi
+if [ -f "$SPEC/gpu" ]; then
+    nvidia-smi -L
+    nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n 1 | tr -d ' .' \
+        > "$RECORD/cuda_arch"
+    cat > /tmp/nsight-probe.cu <<'CU'
+#include <cstdio>
+__global__ void k(float *a) { a[threadIdx.x] += 1.0f; }
+int main() { float *a; cudaMalloc(&a, 1024); k<<<1, 256>>>(a); return cudaDeviceSynchronize() != cudaSuccess; }
+CU
+    nvcc -o /tmp/nsight-probe /tmp/nsight-probe.cu
+    /tmp/nsight-probe
+    nsys profile -o /tmp/nsight-probe --force-overwrite true /tmp/nsight-probe
+    nsys export --type sqlite -o /tmp/nsight-probe.sqlite /tmp/nsight-probe.nsys-rep
+    test -s /tmp/nsight-probe.sqlite
+    # Whether ncu reads the GPU's counters here: "yes", else ncu's first error. Without them a
+    # job still builds, runs and captures with nsys, so this check never fails the probe.
+    if ncu --csv --metrics sm__cycles_elapsed.avg /tmp/nsight-probe > /tmp/nsight-probe.ncu 2>&1 \
+            && grep -q '"sm__cycles_elapsed.avg","[^"]*","[0-9]' /tmp/nsight-probe.ncu; then
+        echo yes > "$RECORD/counters"
+    else
+        cat /tmp/nsight-probe.ncu
+        { grep -m 1 '==ERROR==' /tmp/nsight-probe.ncu || echo "ncu collected no counters"; } \
+            | cut -c 1-300 > "$RECORD/counters"
+    fi
+fi

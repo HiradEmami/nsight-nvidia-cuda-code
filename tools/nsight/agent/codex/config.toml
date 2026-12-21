@@ -1,0 +1,171 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Codex configuration for Nsight AI Agent sessions, baked to /etc/codex/config.toml. Hooks in this system
+# layer are managed: Codex runs them without a trust review. They mirror agent/settings.json
+# and the roles' frontmatter Stop hooks; tests/test_codex_config.py checks the two agree. Matchers
+# name Codex's tools: guard-cost-dispatch matches its spawn, follow-up and send-message tools,
+# and nudge-ledger-read is a PostToolUse hook on the shell (Codex does not deliver a PreToolUse
+# hook's additionalContext).
+
+# The provider (and a model, if its preset pins one) comes from the operator's configuration: the
+# host renders it to /etc/nsight/codex.toml and agent/codex/launch puts it in the user config.
+model_reasoning_effort = "medium"
+
+# The pod is the isolation boundary, as for Claude's bypassPermissions.
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+# The pod reaches no update server.
+check_for_update_on_startup = false
+
+# No analytics: they would go to hosts the pod does not allow.
+[analytics]
+enabled = false
+
+# Codex's bundled skills are not Nsight AI Agent's.
+[skills.bundled]
+enabled = false
+
+# Native terminal copy, paste and scrollback (Codex's /tui "Scrollback"), as Claude sessions
+# use Claude Code's default TUI.
+[tui]
+fullscreen_transcript = false
+# Codex's footer takes only its built-in items: the branch names the session (nsight/<name>) and
+# the model shows its reasoning effort. The spend and budget are `nsight session summary`'s: no
+# built-in item reads the meters (Codex's estimated-thread-cost is its own estimate, not them).
+# The launcher prints the substrate and the detach keys above the transcript.
+status_line = ["git-branch", "model-with-reasoning", "context-used", "run-state"]
+
+# ── SessionStart ──────────────────────────────────────────────────────────────
+# additionalContextLimit counts tokens: 4000 holds a block of the hooks' CONTEXT_CAP (10,000
+# characters, _nsight_knowledge) whole, where Codex's default (about 2,500) would spill it to a file.
+
+[[hooks.SessionStart]]
+matcher = "^compact$"
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/post-compact-inject"
+additionalContextLimit = 4000
+
+[[hooks.SessionStart]]
+matcher = "^(startup|resume)$"
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/knowledge-inventory"
+additionalContextLimit = 4000
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/inject-session-config"
+additionalContextLimit = 4000
+
+# ── PreToolUse ────────────────────────────────────────────────────────────────
+
+[[hooks.PreToolUse]]
+matcher = "^(Bash|apply_patch)$"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/guard-session-config"
+
+[[hooks.PreToolUse]]
+matcher = "^apply_patch$"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/guard-read-only"
+
+# Codex names its collaboration tools with a namespace (collaborationspawn_agent): match the end.
+[[hooks.PreToolUse]]
+matcher = "(spawn_agent|followup_task|send_message)$"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/guard-cost-dispatch"
+
+# ── PostToolUse ───────────────────────────────────────────────────────────────
+
+[[hooks.PostToolUse]]
+matcher = "^Bash$"
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/nudge-ledger-read"
+
+# ── SubagentStart ─────────────────────────────────────────────────────────────
+
+[[hooks.SubagentStart]]
+matcher = "^(propose|apply|verify|adversary)$"
+[[hooks.SubagentStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/inject-intent-contract"
+additionalContextLimit = 4000
+[[hooks.SubagentStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/inject-domain-knowledge"
+additionalContextLimit = 4000
+[[hooks.SubagentStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/inject-session-findings"
+additionalContextLimit = 4000
+[[hooks.SubagentStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/inject-session-config"
+additionalContextLimit = 4000
+[[hooks.SubagentStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/emit-dispatch"
+additionalContextLimit = 4000
+
+[[hooks.SubagentStart]]
+matcher = "^nsight-review$"
+[[hooks.SubagentStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/inject-session-config"
+additionalContextLimit = 4000
+[[hooks.SubagentStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/emit-dispatch"
+additionalContextLimit = 4000
+
+[[hooks.SubagentStart]]
+matcher = "^nsight-notify$"
+[[hooks.SubagentStart.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/inject-session-config"
+additionalContextLimit = 4000
+
+# ── SubagentStop: each role's scribe ──────────────────────────────────────────
+
+[[hooks.SubagentStop]]
+matcher = "^propose$"
+[[hooks.SubagentStop.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/stop-propose"
+
+[[hooks.SubagentStop]]
+matcher = "^apply$"
+[[hooks.SubagentStop.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/stop-apply"
+
+[[hooks.SubagentStop]]
+matcher = "^verify$"
+[[hooks.SubagentStop.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/stop-verify"
+
+[[hooks.SubagentStop]]
+matcher = "^adversary$"
+[[hooks.SubagentStop.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/stop-adversary"
+
+[[hooks.SubagentStop]]
+matcher = "^nsight-review$"
+[[hooks.SubagentStop.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/stop-nsight-review"
+
+# ── Stop: the orchestrator, the main thread ───────────────────────────────────
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "/usr/local/libexec/nsight/hooks/stop-orchestrator"

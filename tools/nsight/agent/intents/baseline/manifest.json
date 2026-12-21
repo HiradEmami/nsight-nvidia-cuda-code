@@ -1,0 +1,8 @@
+{
+  "description": "Record the untouched starting state as the origin checkpoint. Turn zero only, and every session's first proposal. Changes nothing.",
+  "roles": {
+    "apply": ["contract"],
+    "verify": ["contract"],
+    "adversary": ["contract"]
+  }
+}

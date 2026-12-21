@@ -1,0 +1,9 @@
+## Writing a gate check
+
+- **An input the project already runs, first.** The project's own tests and CI configuration (a `test/` or regression directory, `ctest` cases, a `.gitlab-ci.yml` or workflow matrix) often hold a maintained case that drives the code the gate misses — another option, boundary condition, field count. Reuse it, shrunk if it is large, before constructing one; a case that needs data or services the session cannot reach is not usable.
+- **Smallest input that exposes the defect class.** A short run, a small problem, one configuration difference from an existing case: every later cycle pays its cost.
+- **One defect class per check.** Name it in the check (a file or case name, a comment) so a later failure says what broke.
+- **Follow the gate's convention.** If the gate discovers cases from a directory, add a directory there; if it lists them, add to the list. Read how existing checks are written and match them.
+- **Deterministic or tolerant.** If repeated runs of the check on the same build can differ (threads, unordered reductions, timing), pin what can be pinned, or derive its tolerance from repeated runs of a known-good build. Expected outputs carry a tolerance unless they are bit-identical by construction. The check must give the same result on every HEAD run.
+- **A result is not a failure.** Under `set -e`, a command whose non-zero exit is an answer — `grep -c` counting zero matches, `diff` or `cmp` finding a difference — stops the script, on exactly the run whose numbers are right. Capture its status (`n=$(grep -c ... || true)`) and decide on the value.
+- **Commit everything the check needs.** Its inputs, reference outputs and any script it runs live in the repository with the gate, never only in `/tmp` — verify overlays the commit's files onto the witness, and a file outside the commit is lost to it and to every later cycle.

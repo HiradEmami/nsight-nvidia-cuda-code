@@ -15,8 +15,15 @@ Nsight AI Skills can be found under `skills/`.
 
 | Skill | Description |
 | --- | --- |
+| `nsight-systems` | Analyze NVIDIA Nsight Systems reports and investigate CPU, GPU, CUDA, and graphics performance using the native `nsys` CLI. |
 | `nsight-port-cpu-to-gpu` | Port Fortran and C++ HPC applications to NVIDIA GPUs (Fortran: OpenACC, OpenMP offload, do concurrent, CUDA Fortran; C++: CUDA, Kokkos, OpenACC, OpenMP offload, standard parallelism) with an Nsight Systems profile-guided loop and per-function numerical verification against the original code. |
 | `compute-sanitizer-diagnose-cuda-bugs` | Detect and diagnose CUDA correctness bugs with NVIDIA Compute Sanitizer, including memory errors, shared-memory races, uninitialized reads, and synchronization/barrier issues. |
+
+## Tools
+
+| Tool | Description |
+| --- | --- |
+| [`tools/nsight`](tools/nsight) | Nsight AI Agent: runs a coding agent (Claude Code or Codex) on a CUDA project inside a locked-down container, working toward a goal you set, such as making a kernel faster or porting code to the GPU. Each verified change is committed to a branch for you to review. |
 
 ## More Nsight on GitHub
 

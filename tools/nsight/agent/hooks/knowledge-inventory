@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+SessionStart[startup|resume] hook — the KNOWLEDGE DOMAIN INVENTORY, injected only when an
+installed domain is unusable: which domains are installed, with each problem under its
+domain. A project may ship its own domain as a read-only mount, so what is actually installed
+here is checked at the start. Startup is the only place a problem surfaces: injection
+deliberately fails open, so a malformed domain is silent for the rest of the session. With no
+problem, nothing is injected: the orchestrator chooses no domain, and propose gets its own
+survey.
+
+Advisory: a broken domain is reported, never fatal. The hook never blocks session launch
+and never exits non-zero.
+"""
+import json
+
+from _nsight_hookio import emit_context, hook_payload
+from _nsight_fold import CLOSEOUT_INTENT, INTENTS, LOOP_ROLES
+from _nsight_knowledge import (ACTING_ROLES, CLAIM_KINDS, CONTEXT_CAP, domain_knowledge_len,
+                            domain_topic_texts, domain_topics, domains_built_on,
+                            installed_domains, is_abstract, topic_path)
+
+# Every intent a cycle can run under, and so every value a domain's `intents` map can key.
+KNOWN_INTENTS = tuple(INTENTS) + (CLOSEOUT_INTENT,)
+
+
+def _over_cap(what):
+    return (f'{what}, over the {CONTEXT_CAP:,}-character injection cap — the role is handed '
+            'the file list to read instead of the facts, and may not read them all')
+
+
+def _inspect_base(d, manifest):
+    """(label, problems) for an abstract domain: the domains built on it stand in for the
+    description, since propose never sees it."""
+    problems = []
+    users = domains_built_on(d.name)
+    if not users:
+        problems.append('a base no selectable domain names a topic of — nothing in it reaches '
+                        'a role')
+    for key in ('roles', 'intents'):
+        if manifest.get(key):
+            problems.append(f'a base\'s {key} map is never read — a domain built on it names '
+                            f'its topics as {d.name}/<topic>')
+    label = '(base, not selectable' + (f' — built on by {", ".join(users)})' if users else ')')
+    return label, problems
+
+
+def _inspect_domain(d):
+    """(description, problems) for one knowledge directory. `description` is '' when the
+    domain cannot be selected at all; for a base it is a label naming the domains built on it.
+    Problems are operator-facing strings — every one is something that makes the domain
+    silently under-deliver at runtime, since the injection hook fails open on all of them."""
+    problems = []
+    try:
+        manifest = json.loads((d / 'manifest.json').read_text())
+    except FileNotFoundError:
+        return '', ['no manifest.json — the domain cannot be selected or injected']
+    except Exception as e:
+        return '', [f'manifest.json is unreadable ({type(e).__name__}) — domain unusable']
+    if not isinstance(manifest, dict):
+        return '', ['manifest.json is not a JSON object — domain unusable']
+
+    if 'abstract' in manifest and not isinstance(manifest['abstract'], bool):
+        problems.append('abstract is not true or false — read as false, so the domain is '
+                        'offered to propose')
+    elif is_abstract(manifest):
+        return _inspect_base(d, manifest)
+
+    description = manifest.get('description')
+    description = description.strip() if isinstance(description, str) else ''
+    if not description:
+        problems.append('no description — propose has nothing to weigh when choosing, so '
+                        'this domain is unlikely to be picked')
+
+    roles = manifest.get('roles')
+    if not isinstance(roles, dict) or not roles:
+        problems.append('no roles map — every role would be seeded with nothing')
+        return description, problems
+
+    for role, topics in sorted(roles.items()):
+        if role not in LOOP_ROLES:  # the roles the injection hooks fire for
+            problems.append(f"maps unknown role '{role}' (expected one of "
+                            f"{'/'.join(LOOP_ROLES)}) — that entry is ignored")
+        if not isinstance(topics, list):
+            problems.append(f"role '{role}' does not map to a list — seeded with nothing")
+            continue
+        for t in topics:
+            path = topic_path(d, t)
+            if path is None:
+                problems.append(f"role '{role}' names malformed topic '{t}' (a topic is "
+                                "<name> or <domain>/<name>) — skipped silently")
+            elif not path.is_file():
+                problems.append(f"role '{role}' names missing topic '{t}' — skipped silently")
+
+    intents = manifest.get('intents')
+    if intents is not None and not isinstance(intents, dict):
+        problems.append('intents is not an object — no intent adds topics')
+        intents = {}
+    for intent, by_role in sorted((intents or {}).items()):
+        if intent not in KNOWN_INTENTS:
+            problems.append(f"intents maps unknown intent '{intent}' (expected one of "
+                            f"{'/'.join(KNOWN_INTENTS)}) — that entry is ignored")
+            continue
+        for role, topics in sorted(by_role.items() if isinstance(by_role, dict) else ()):
+            if role not in ACTING_ROLES:
+                problems.append(f"intents.{intent} maps role '{role}' — only "
+                                f"{'/'.join(ACTING_ROLES)} are seeded; that entry is ignored")
+                continue
+            for t in topics if isinstance(topics, list) else ():
+                path = topic_path(d, t)
+                if path is None or not path.is_file():
+                    problems.append(f"intents.{intent}.{role} names missing or malformed topic "
+                                    f"'{t}' — skipped silently")
+
+    # What a claim of each kind must carry (stop-verify): {kind: [{any_of: [".suffix", ...],
+    # describe: text}, ...]}. A malformed entry is left out of the check, so it is said here.
+    evidence = manifest.get('claim_evidence')
+    if evidence is not None and not isinstance(evidence, dict):
+        problems.append('claim_evidence is not an object — no claim is checked for it')
+        evidence = {}
+    for kind, items in sorted((evidence or {}).items()):
+        if kind not in CLAIM_KINDS:
+            problems.append(f"claim_evidence names unknown claim kind '{kind}' (expected one of "
+                            f"{'/'.join(CLAIM_KINDS)}) — that entry is ignored")
+            continue
+        for item in items if isinstance(items, list) else [items]:
+            suffixes = item.get('any_of') if isinstance(item, dict) else None
+            if not (isinstance(suffixes, list) and suffixes
+                    and all(isinstance(s, str) and s.startswith('.') for s in suffixes)
+                    and isinstance(item.get('describe'), str) and item['describe']):
+                problems.append(f"claim_evidence.{kind} has an item that is not "
+                                "{any_of: ['.suffix', ...], describe: text} — it is not checked")
+
+    # Each injection hook has its own cap, so the domain block is measured alone: the role's
+    # own topics, then each intent whose `intents` entry adds to them.
+    for role in ACTING_ROLES:
+        size = domain_knowledge_len(d.name, role, domain_topic_texts(d, domain_topics(
+            manifest, role, '')))
+        if size > CONTEXT_CAP:
+            problems.append(_over_cap(f"role '{role}' topics total {size:,} characters"))
+            continue
+        for intent in KNOWN_INTENTS:
+            size = domain_knowledge_len(d.name, role, domain_topic_texts(d, domain_topics(
+                manifest, role, intent)))
+            if size > CONTEXT_CAP:
+                problems.append(_over_cap(f"role '{role}' topics total {size:,} characters "
+                                          f'in a {intent} cycle'))
+    return description, problems
+
+
+def knowledge_inventory():
+    """(lines, problem_count) describing the installed domains a proposal can name, plus
+    anything installed-but-broken. Never raises."""
+    domains = installed_domains()
+    if not domains:
+        return [], 0
+
+    lines, problem_count = [], 0
+    for d in domains:
+        description, problems = _inspect_domain(d)
+        lines.append(f'- {d.name}: {description}' if description
+                     else f'- {d.name}: (unusable)')
+        for p in problems:
+            lines.append(f'    ! {p}')
+            problem_count += 1
+    return lines, problem_count
+
+
+def main():
+    # The knowledge domains actually installed here, including any a project mounted into the
+    # knowledge root. Advisory: a problem line is reported, never fatal. This is the only
+    # moment a human sees it, so say plainly what a broken domain costs.
+    inv_lines, problems = knowledge_inventory()
+    if not problems:
+        return
+    header = ("=== knowledge domains installed (each cycle's propose chooses from these) ===\n"
+              f'NOTE: {problems} problem(s) below. Domain injection fails open, so an '
+              'affected role is seeded with less than intended and nothing reports it '
+              'again this session. Tell the operator; a project-shipped domain is fixed '
+              'in its repo, and a mounted one is read again at the next role start.')
+    emit_context(hook_payload(), 'SessionStart', [header + '\n' + '\n'.join(inv_lines)])
+
+
+if __name__ == '__main__':
+    main()

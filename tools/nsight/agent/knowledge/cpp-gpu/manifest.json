@@ -1,0 +1,38 @@
+{
+  "_comment": "Maps each role to the knowledge topics it is handed at start; the inject-domain-knowledge hook reads it. The port itself is the gpu-port base: each acting role gets its overview and the port's topic for the role from there, then this domain's overview — the C/C++ files by kind of change and how a C/C++ port fails silently. Files under reference/ in either domain are named by absolute path and never injected. propose chooses the cycle's domain rather than being handed one, so its topics are not injected — gpu-port's strategies, targeting and residency, and this domain's targeting, are what propose reads when judging whether moving C or C++ compute to the GPU is the change this cycle should make. Once code runs on the device, making it faster is the cuda domain.",
+  "description": "Moving compute in a C or C++ program onto the GPU to make the program faster — choosing which regions to move and in what order, making them compile and run correctly as device code, keeping their data resident on the device, and judging partial ports whose payoff arrives only once enough of a coupled computation has moved. Select when the change moves C or C++ compute to the GPU or prepares C or C++ code for that move, or adds a gate check for code that has moved. Making code that already runs on the GPU faster is the cuda domain.",
+  "claim_evidence": {
+    "objective": [
+      {
+        "any_of": [
+          ".nsys-rep",
+          ".sqlite"
+        ],
+        "describe": "an nsys capture of each side (.nsys-rep, or its .sqlite export)"
+      }
+    ]
+  },
+  "roles": {
+    "propose": [
+      "gpu-port/strategies",
+      "gpu-port/targeting",
+      "gpu-port/residency",
+      "targeting"
+    ],
+    "apply": [
+      "gpu-port/overview",
+      "gpu-port/apply",
+      "overview"
+    ],
+    "verify": [
+      "gpu-port/overview",
+      "gpu-port/verify",
+      "overview"
+    ],
+    "adversary": [
+      "gpu-port/overview",
+      "gpu-port/adversary",
+      "overview"
+    ]
+  }
+}

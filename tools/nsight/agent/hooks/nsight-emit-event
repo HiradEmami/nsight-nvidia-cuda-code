@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Append a synthetic role event to the session event log — the orchestrator's tool
+for emitting the loop events that are NOT a subagent's Stop-hook scribe output.
+
+A subagent run records itself via its stop-<name> Stop hook (run_hook). But these
+loop events have no subagent to emit them — they are the orchestrator's own moves in
+the workflow state machine:
+
+  seed     — session bootstrap; opens propose_required (turn zero owes a proposal).
+             Refused until .nsight/session.yaml holds what the baseline needs, and once the
+             session is seeded; records the config and its hash, and freezes the fields the
+             baseline depends on.
+  confirm  — the operator answered YES to a confirm_required; opens the obligation named
+             by --opens: apply_required, propose_required, discard_required,
+             verify_required, adversary_required or review_required. propose_required goes
+             on past a red baseline (dropping it) or keeps a held candidate above the
+             floor; discard_required or verify_required resolve a re-verify escalation.
+  discard  — a failed / REJECTed candidate was reverted; re-opens propose_required.
+             Pass the reverted commit with --commit.
+  reseed   — the close-out review found changes worth making; re-opens propose_required
+             so the loop resumes. Once per completed review.
+  close-out — the operator asked to close the loop out (at the cycle limit, or any time a
+             proposal is owed): drops the owed proposal and runs the close-out, as when
+             propose declares the loop done.
+  reroute  — the loop goes somewhere the frontier does not lead: sets aside everything open
+             and opens the obligation named by --opens, for the reason given with --why. A
+             committed candidate not yet accepted is dropped (revert it first, and pass the
+             reverted commit with --commit) unless --opens acts on it (verify_required,
+             adversary_required, discard_required). It records no verdict and moves no
+             checkpoint. A worker still running on what is set aside is stopped first: its
+             outcome would land on nothing.
+  requeue  — a dispatched worker ended without a Stop outcome (its task-notification says
+             failed or stopped: an API error, or the process exited while it ran). Resets
+             the obligation RUNNING under --agent back to PENDING, to resume or re-dispatch.
+  resolve  — clears a wedged confirm_required out of band, when the operator directs it:
+             closes it and opens nothing. Only confirm_required: a subagent's obligation
+             closes through its role's Stop (or is requeued), and discard_required through
+             discard, which also drops the candidate. The operator's YES is a confirm, not a
+             resolve.
+
+A second seed is refused instead of appended, and so is an event the fold would ignore: a
+confirm with no --opens or an unknown one, a confirm with no confirm_required open, a discard
+with no discard_required open, an ineligible reseed, a close-out with no proposal owed, a
+reroute to a role with nothing to act on, a requeue for an agent that owns nothing, a resolve
+with no confirm_required open. A refusal
+exits nonzero, appends nothing, and says why on stderr.
+
+The event's `role` is the move, which the fold keys on.
+
+Usage:
+  nsight-emit-event seed
+  nsight-emit-event confirm --opens <obligation>
+  nsight-emit-event discard [--commit <sha>]
+  nsight-emit-event reseed
+  nsight-emit-event close-out
+  nsight-emit-event reroute --opens <obligation> --why <reason> [--commit <sha>]
+  nsight-emit-event requeue --agent <agent-id>
+  nsight-emit-event resolve
+"""
+import sys
+
+import _nsight_session_config as session_config
+from _nsight_fold import (CONFIRM_TARGETS, fold_frontier, git_root, has_open, proposal_owed,
+                       read_events, reroute_problem, REROUTE_TARGETS)
+from _nsight_hooklib import append_event, new_event
+
+# role → the flags it accepts.
+_FLAGS = {
+    'seed':    (),
+    'confirm': ('--opens',),
+    'discard': ('--commit',),
+    'reseed':  (),
+    'close-out': (),
+    'reroute': ('--opens', '--why', '--commit'),
+    'requeue': ('--agent',),
+    'resolve': (),
+}
+
+_USAGE = ("usage: nsight-emit-event seed | "
+          f"confirm --opens {'|'.join(CONFIRM_TARGETS)} | "
+          "discard [--commit <sha>] | reseed | close-out | "
+          f"reroute --opens {'|'.join(REROUTE_TARGETS)} --why <reason> [--commit <sha>] | "
+          "requeue --agent <agent-id> | resolve\n")
+
+
+def _usage_exit(reason=None):
+    if reason:
+        sys.stderr.write(f'nsight-emit-event: {reason}\n')
+    sys.stderr.write(_USAGE)
+    sys.exit(2)
+
+
+def _refuse(reason):
+    sys.stderr.write(f'nsight-emit-event: {reason}; nothing appended\n')
+    sys.exit(1)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] not in _FLAGS:
+        _usage_exit()
+    role = args[0]
+
+    flags = {}
+    rest = args[1:]
+    while rest:
+        if rest[0] in _FLAGS[role] and len(rest) >= 2 and not rest[1].startswith('-'):
+            flags[rest[0].lstrip('-')] = rest[1]
+            rest = rest[2:]
+        else:
+            _usage_exit(f'unexpected argument {rest[0]!r} for {role}')
+
+    root = git_root()
+    events = read_events(root)
+    frontier = fold_frontier(events)
+
+    outcome = {}
+    summary = []
+    if role == 'seed':
+        if session_config.seeded(events):
+            _refuse('seed refused: the session is already seeded')
+        try:
+            outcome.update(session_config.seed_outcome(git_root()))
+        except session_config.ConfigError as e:
+            _refuse(f'seed refused: {e}')
+        summary = ['    session seeded (orchestrator)']
+    elif role == 'confirm':
+        # `opens` names the obligation the confirmation unblocks. The fold reads it in
+        # apply_confirm.
+        opens = flags.get('opens')
+        if not opens:
+            _usage_exit('confirm needs --opens <obligation>, which the confirmation unblocks')
+        if opens not in CONFIRM_TARGETS:
+            _usage_exit(f'--opens {opens!r} is not a confirm target')
+        if not has_open(frontier, 'confirm_required'):
+            _refuse('confirm refused: no confirm_required is open')
+        outcome['opens'] = opens
+        summary = [f'    operator confirmed (opens {opens})']
+    elif role == 'discard':
+        if not has_open(frontier, 'discard_required'):
+            _refuse('discard refused: no discard_required is open (a FLAGged candidate the '
+                    'operator chose to drop needs `confirm --opens discard_required` first)')
+        if flags.get('commit'):
+            outcome['reverted'] = flags['commit']
+        summary = [f'    discarded{" " + flags["commit"] if flags.get("commit") else ""} (orchestrator)']
+    elif role == 'reseed':
+        if not frontier['reseed_available']:
+            _refuse('reseed refused: no close-out review has completed since the last reseed')
+        summary = ['    loop reseeded from the close-out review (orchestrator)']
+    elif role == 'close-out':
+        if not proposal_owed(frontier):
+            _refuse('close-out refused: no proposal is owed (propose_required open with no '
+                    'worker on it)')
+        summary = ['    loop closed out (operator)']
+    elif role == 'reroute':
+        opens, why = flags.get('opens'), (flags.get('why') or '').strip()
+        if not opens or not why:
+            _usage_exit('reroute needs --opens <obligation> and --why <reason>')
+        problem = reroute_problem(opens, frontier['cycle_intent'], frontier['candidate'])
+        if problem:
+            _refuse(f'reroute refused: {problem}')
+        outcome.update(opens=opens, why=why)
+        if flags.get('commit'):
+            outcome['reverted'] = flags['commit']
+        summary = [f'    rerouted to {opens} (orchestrator): {why}']
+    elif role == 'requeue':
+        agent = flags.get('agent')
+        if not agent:
+            _usage_exit('requeue needs --agent <agent-id>')
+        owned = [ob for ob in frontier['open']
+                 if ob.get('state') == 'running' and ob.get('agent_id') == agent]
+        if not owned:
+            _refuse(f'requeue refused: no obligation is RUNNING under agent {agent}')
+        summary = [f'    requeued {owned[0]["type"]} (agent {agent} ended without an outcome)']
+    elif role == 'resolve':
+        if not has_open(frontier, 'confirm_required'):
+            _refuse('resolve refused: no confirm_required is open (a subagent\'s obligation '
+                    'closes through its role, or `requeue --agent <id>` when its worker ended; '
+                    'a discard_required through `discard`)')
+        outcome['resolves'] = 'confirm_required'
+        summary = ['    resolved confirm_required (orchestrator)']
+
+    append_event(root, new_event(outcome, summary, role=role, agent_id=flags.get('agent')))
+    sys.stdout.write(f'Emitted event: {role}\n')
+
+
+if __name__ == '__main__':
+    main()

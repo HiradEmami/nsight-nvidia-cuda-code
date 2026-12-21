@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""StopFailure hook — email the operator when the orchestrator's turn ends on an API error.
+
+Claude Code runs `StopFailure` instead of `Stop` when a turn ends because of an API error: a
+usage limit (`rate_limit`), a billing or account problem, a rejected login, a server error. The
+orchestrator cannot report any of these itself: its next call fails the same way. This hook sends
+the operator one canned plain-text email through the session's notify broker (`nsight-notify-send`),
+so no model is involved.
+
+The email states what the hook knows and how to continue: the session, the time, the error type,
+the provider's own words (cleaned and capped), and the commands that reattach and resume. It
+carries nothing the agent wrote. The hook runs after the turn ended; it cannot tell whether
+Claude Code retried before giving up, and the email does not say.
+
+At most one email per error type per MIN_INTERVAL_S; failures in between are counted in
+`.nsight/stop-failure.json` and reported in the next email. A send that fails (no email set up on
+this host, the broker's cap) starts no interval.
+
+Claude Code only: Codex has no hook for a turn that ends on an API error. Registered in
+settings.json for every error type. Silent (the output of a StopFailure hook is ignored) and
+fail-open: it never raises.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from datetime import datetime, timezone
+
+from _nsight_hookio import hook_payload
+from _nsight_fold import git_root
+
+MIN_INTERVAL_S = 30 * 60
+DETAILS_MAX = 400
+SEND_TIMEOUT_S = 75  # nsight-notify-send's own socket timeout is 60
+STATE = '.nsight/stop-failure.json'
+ERROR_TYPE = re.compile(r'[a-z][a-z_]{0,39}')
+SESSION_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
+
+
+def clean(text, limit):
+    """Printable characters only, on one line, at most `limit` of them."""
+    text = ''.join(c if c.isprintable() else ' ' for c in str(text or ''))
+    text = ' '.join(text.split())
+    return text[:limit] + ('...' if len(text) > limit else '')
+
+
+def read_state(path):
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_state(path, data):
+    try:
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.stop-failure.')
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def compose(name, error, details, now, unsent, since):
+    stamp = datetime.fromtimestamp(now, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    lines = [
+        f'Nsight AI Agent session {name}: the orchestrator\'s turn ended on an API error.',
+        '',
+        f'  session:  {name}',
+        f'  time:     {stamp}',
+        f'  error:    {error}',
+    ]
+    if details:
+        lines.append(f'  message:  {details}')
+    if unsent:
+        since_text = datetime.fromtimestamp(since, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        lines.append(f'  also:     {unsent} more of this error since {since_text}, not emailed')
+    lines += [
+        '',
+        'The session is idle until it is resumed:',
+        '',
+        f'  nsight session resume {name}              reattach, or restart the agent if it stopped',
+        f'  nsight session resume {name} --headless   restart it in the background',
+        '',
+        'On resume the orchestrator offers a status summary; choose Continue.',
+    ]
+    return '\n'.join(lines) + '\n'
+
+
+def main():
+    payload = hook_payload()
+    if not payload:
+        return
+    send = shutil.which('nsight-notify-send')
+    if send is None:
+        return
+
+    root = git_root()
+    name = root.name if SESSION_NAME.fullmatch(root.name) else 'this session'
+    error = payload.get('error')
+    error = error if isinstance(error, str) and ERROR_TYPE.fullmatch(error) else 'unknown'
+    details = clean(payload.get('error_details'), DETAILS_MAX)
+
+    now = time.time()
+    path = root / STATE
+    state = read_state(path)
+    entry = state.get(error)
+    entry = entry if isinstance(entry, dict) else {}
+    last = entry.get('last_sent')
+    last = last if isinstance(last, (int, float)) else None
+    unsent = entry.get('unsent') if isinstance(entry.get('unsent'), int) else 0
+    since = entry.get('since') if isinstance(entry.get('since'), (int, float)) else now
+
+    if last is not None and 0 <= now - last < MIN_INTERVAL_S:
+        state[error] = {'last_sent': last, 'unsent': unsent + 1, 'since': since if unsent else now}
+        write_state(path, state)
+        return
+
+    subject = f'nsight: {name} -- session paused ({error})'
+    body = compose(name, error, details, now, unsent, since)
+    try:
+        result = subprocess.run([send, '--text', '--subject', subject], input=body, text=True,
+                                capture_output=True, timeout=SEND_TIMEOUT_S)
+        ok = result.returncode == 0
+    except Exception:
+        ok = False
+    if ok:
+        state[error] = {'last_sent': now, 'unsent': 0, 'since': now}
+        write_state(path, state)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        pass  # fail-open

@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""nsight-provider: choose and prepare each agent's model provider.
+
+  nsight-provider check BACKEND              exit 0 if BACKEND (claude|codex) is configured
+  nsight-provider check-prices BACKEND CAP   exit 1, naming the fix, if an inference budget of CAP (USD)
+                                           cannot be metered: BACKEND's preset has no [prices] and
+                                           its provider does not report cost
+  nsight-provider prepare SESSION BACKEND [--review]
+                                          write the session's agent env, proxy routes, allowlist and
+                                           prices: the model provider and what integrations add to the
+                                           proxy; refuses a session whose inference budget has neither prices nor a reported cost.
+                                           --review: for the review pod, whose proxy is not counted
+                                           (its routes go to routes.review.json)
+  nsight-provider presets AGENT              the names of AGENT's presets, one per line
+  nsight-provider allowlist-regex PATTERN... the tinyproxy regex of each host pattern (a hostname or
+                                           *.hostname), one per line; exit 1, printing none, when
+                                           one is not a host pattern
+  nsight-provider configure AGENT [--preset NAME] [--credential KIND] [--secret-stdin]
+
+Reads NSIGHT_HOME (default ~/.nsight). Presets, selection and credential files are described in
+nsight_provider.py; this file only handles arguments, prompts and the file writes.
+"""
+import fcntl
+import getpass
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+
+if sys.version_info < (3, 11):  # presets are TOML: tomllib
+    sys.exit("nsight-provider: needs Python 3.11 or newer (this is %d.%d); put one first on PATH, "
+             "e.g. Homebrew's python3" % sys.version_info[:2])
+
+import nsight_credential  # noqa: E402
+import nsight_hostrec  # noqa: E402
+import nsight_podman  # noqa: E402
+import nsight_provider as ci  # noqa: E402
+
+NSIGHT_HOME = nsight_hostrec.nsight_home()
+USAGE = __doc__
+
+
+def die(msg, code=1):
+    print("nsight-provider: %s" % msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def usage():
+    print(USAGE, file=sys.stderr)
+    sys.exit(2)
+
+
+def _agent(value):
+    if value not in ci.AGENTS:
+        usage()
+    return value
+
+
+def cmd_check(args):
+    if len(args) != 1:
+        usage()
+    ci.resolve(_agent(args[0]), NSIGHT_HOME)
+
+
+def cmd_presets(args):
+    if len(args) != 1:
+        usage()
+    for name in sorted(ci.load_presets(_agent(args[0]), NSIGHT_HOME)):
+        print(name)
+
+
+def cmd_allowlist_regex(args):
+    if not args:
+        usage()
+    print("\n".join(ci.allowlist_regex(a) for a in args))
+
+
+def _unpriced(r, cap, alternative):
+    """The refusal of an inference budget on a preset with no prices: where to add them, or ALTERNATIVE."""
+    return ("inference budget $%g is set but preset %s/%s has no [prices] and its provider does not report cost: %s"
+            % (cap, r.agent, r.preset.name, ci.unpriced_fix(r, NSIGHT_HOME, alternative)))
+
+
+def cmd_check_prices(args):
+    """Refuse an inference budget CAP for BACKEND's preset when the preset has no prices: `nsight session
+    create` asks before anything is cloned."""
+    if len(args) != 2:
+        usage()
+    try:
+        cap = float(args[1])
+    except ValueError:
+        usage()
+    r = ci.resolve(_agent(args[0]), NSIGHT_HOME)
+    if ci.prices_file(r) is None:
+        die(_unpriced(r, cap, "drop --cost-budget inference= (or limits.cost_usd.inference from the spec)"))
+
+
+def cmd_prepare(args):
+    review = args[2:] == ["--review"]
+    if len(args) != 2 and not review:
+        usage()
+    session, backend = args[:2]
+    if not nsight_hostrec.NAME_RE.fullmatch(session):
+        usage()
+    r = ci.resolve(_agent(backend), NSIGHT_HOME)
+    d = NSIGHT_HOME / "sessions" / session
+    if d.is_symlink() or not d.is_dir():
+        die("%s is not a session directory" % d)
+    routes, allowlist = ci.routes(r), ci.derived_allowlist(r)
+    prices = ci.prices_file(r)
+    # An inference budget needs the proxy's token counts and the preset's prices. The review pod's
+    # proxy is not counted (it has no counters directory): its route has no usage, and its
+    # preparation ignores the cap.
+    if review:
+        routes["routes"][0].pop("usage", None)
+    cap = None if review else nsight_hostrec.limits(session).get("cost_usd", {}).get("inference")
+    if cap is not None:
+        if prices is None:
+            die(_unpriced(r, cap, "remove the budget with: nsight session config %s unset limits.cost_usd.inference"
+                          % session))
+        routes["routes"][0]["usage"]["require_counters"] = True
+    nsight_credential.write_atomic(d / "provider.env", ci.render_env_file(ci.agent_environment(r)), 0o600)
+    if r.agent == "codex":
+        nsight_credential.write_atomic(d / "codex.toml", ci.codex_config(r), 0o644)
+    if prices is not None:
+        nsight_credential.write_atomic(d / "prices.json", prices, 0o644)
+    else:
+        try:
+            (d / "prices.json").unlink()
+        except FileNotFoundError:
+            pass
+    more_routes, more_allow, envs = ci.proxy_additions(NSIGHT_HOME, routes["routes"])
+    routes["routes"] += more_routes
+    allowlist += more_allow
+    # What each integration gives the agent: the host's copy, one file each, sourced at start.
+    env_d = d / "env.d"
+    env_d.mkdir(exist_ok=True)
+    for stale in env_d.glob("*.env"):
+        stale.unlink()
+    for name, env in envs.items():
+        nsight_credential.write_atomic(env_d / (name + ".env"), ci.render_env_file(env), 0o600)
+    nsight_credential.write_atomic(d / "allowlist.derived", "".join(l + "\n" for l in allowlist), 0o644)
+    # The review pod's proxy reads routes of its own: the session proxy's stay as they are.
+    nsight_credential.write_atomic(d / ("routes.review.json" if review else "routes.json"),
+                    json.dumps(routes, indent=2) + "\n", 0o644)
+
+
+def _choose(prompt, options):
+    for i, (label, _) in enumerate(options, 1):
+        print("  %d) %s" % (i, label))
+    while True:
+        try:
+            answer = input("  %s [1]: " % prompt).strip() or "1"
+        except (EOFError, KeyboardInterrupt):
+            die("cancelled")
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1][1]
+        print("  enter a number from 1 to %d" % len(options))
+
+
+def _acquire_codex_login():
+    """Run `codex login --device-auth` in a throwaway container of the agent image (the Codex
+    version the sessions run), with its CODEX_HOME on a private temporary directory, and return the
+    login it wrote as text. The directory is removed however this ends. Nothing is printed from it."""
+    podman = shutil.which("podman")
+    if not podman:
+        die("podman is needed to run the Codex login (it runs in the agent image); it is not on PATH")
+    NSIGHT_HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
+    work = Path(tempfile.mkdtemp(prefix=".login-", dir=NSIGHT_HOME))
+    try:
+        os.chmod(work, 0o700)
+        name = "nsight-login-%d" % os.getpid()
+        # Confined as a session's agent is (nsight-agent-flags), with the host's network: the
+        # device login reaches the provider directly.
+        cmd = [podman, "run", "--rm", "--name", name] + (["-it"] if sys.stdin.isatty() else []) + [
+            *nsight_podman.agent_flags("pod"), *nsight_podman.agent_flags("container"),
+            "-v", "%s:/login" % work, "-e", "CODEX_HOME=/login", "--entrypoint", "codex",
+            nsight_podman.agent_flags("image", "agent")[0],
+            "-c", 'cli_auth_credentials_store="file"', "login", "--device-auth"]
+        print("Signing in to ChatGPT for Codex: follow the link and code below.", flush=True)
+        rc = subprocess.run(cmd).returncode
+        if rc != 0:
+            die("the login did not complete (podman exited %d); is the agent image built (make build)?" % rc)
+        try:
+            text = (work / "auth.json").read_text()
+            tokens = json.loads(text)["tokens"]
+            ok = (json.loads(text).get("auth_mode") == "chatgpt"
+                  and all(isinstance(tokens.get(k), str) and tokens[k]
+                          for k in ("access_token", "refresh_token", "account_id")))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            ok = False
+        if not ok:
+            die("the login did not produce a ChatGPT login (no usable auth.json); nothing was stored")
+        return text
+    finally:
+        # An interrupted `nsight` can leave the container running: remove it, then the directory.
+        subprocess.run([podman, "rm", "-f", name], capture_output=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+CONFIGURE_USAGE = """usage: nsight configure %s [--preset NAME] [--credential KIND] [--secret-stdin]
+
+Choose %s's model provider and the credential it is reached with; what no flag names is asked for.
+  --preset NAME      the provider: %s
+  --credential KIND  how the credential is given, one the preset takes (listed above)
+  --secret-stdin     read the credential from the first line of standard input, not a prompt;
+                     an empty line keeps the stored one for the same host and credential kind"""
+
+
+def configure_usage(agent):
+    presets = ci.load_presets(agent, NSIGHT_HOME)
+    names = ", ".join("%s (%s)" % (n, ", ".join(p.credentials)) for n, p in sorted(presets.items()))
+    return CONFIGURE_USAGE % (agent, agent, names)
+
+
+def cmd_configure(args):
+    if not args:
+        usage()
+    agent = _agent(args[0])
+    if "-h" in args[1:] or "--help" in args[1:]:
+        print(configure_usage(agent))
+        return
+    preset_name = kind = None
+    secret_stdin = False
+    rest = iter(args[1:])
+    for a in rest:
+        if a in ("--preset", "--credential"):
+            value = next(rest, None)
+            if value is None:
+                print("nsight-provider: %s needs a value" % a, file=sys.stderr)
+                sys.exit(2)
+            if a == "--preset":
+                preset_name = value
+            else:
+                kind = value
+        elif a == "--secret-stdin":
+            secret_stdin = True
+        else:
+            print("nsight configure %s: unknown option %r\n\n%s" % (agent, a, configure_usage(agent)), file=sys.stderr)
+            sys.exit(2)
+    presets = ci.load_presets(agent, NSIGHT_HOME)
+    if preset_name is None:
+        print("%s provider:" % agent)
+        preset_name = _choose("Provider", [
+            ("%s  (%s)" % (n, ", ".join(p.credentials)), n)
+            for n, p in sorted(presets.items())])
+    if preset_name not in presets:
+        die("unknown preset %r (have: %s)" % (preset_name, ", ".join(sorted(presets))))
+    p = presets[preset_name]
+    kinds = list(p.credentials)
+    if kind is None:
+        kind = kinds[0] if len(kinds) == 1 else _choose("Credential", [(k, k) for k in kinds])
+    if kind == "login" and agent not in ci.LOGIN_AGENTS:
+        die("a %s login is not supported yet" % agent)
+    if kind not in kinds:
+        die("preset %s/%s does not take credential %r (it takes: %s)" % (agent, preset_name, kind, ", ".join(kinds)))
+
+    cred_dir = NSIGHT_HOME / "credentials" / agent
+    if kind == "login":
+        if secret_stdin:
+            die("a login takes no credential on standard input: it signs in through your browser")
+        login_text = _acquire_codex_login()
+        # Under the lock the proxies take for a refresh, so a refresh in flight cannot overwrite it.
+        lock = os.open(nsight_credential.private_dir(NSIGHT_HOME, agent) / ".auth.json.lock",
+                       os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            nsight_credential.write_text(NSIGHT_HOME, agent, "auth.json", login_text)
+        finally:
+            os.close(lock)
+        (NSIGHT_HOME / "provider").mkdir(parents=True, exist_ok=True)
+        nsight_credential.write_atomic(NSIGHT_HOME / "provider" / (agent + ".toml"),
+                        'preset = "%s"\ncredential = "login"\n' % preset_name, 0o644)
+        print("%s: %s, login stored in %s" % (agent, preset_name, cred_dir / "auth.json"))
+        return
+    secret_file = cred_dir / "secret"
+    old = ci.load_selection(agent, NSIGHT_HOME) if (NSIGHT_HOME / "provider" / (agent + ".toml")).exists() else None
+    # A stored key is kept only for the upstream host and the kind of credential it was given as.
+    old_upstream = None
+    if old is not None:
+        old_upstream = old.get("upstream") or (presets[old["preset"]].upstream if old["preset"] in presets else None)
+    keepable = (secret_file.is_file() and old_upstream is not None and old.get("credential") == kind
+                and urlsplit(old_upstream).hostname == urlsplit(p.upstream).hostname)
+    if secret_stdin:
+        secret = sys.stdin.readline().strip()
+    else:
+        hint = " [Enter keeps the stored one]" if keepable else ""
+        try:
+            secret = getpass.getpass("  %s credential%s: " % (agent, hint)).strip()
+        except (EOFError, KeyboardInterrupt):
+            die("cancelled")
+    if not secret and not keepable:
+        die("a credential is required for %s" % urlsplit(p.upstream).hostname)
+
+    if secret:
+        nsight_credential.write_text(NSIGHT_HOME, agent, "secret", secret + "\n")
+    else:
+        os.chmod(nsight_credential.private_dir(NSIGHT_HOME, agent) / "secret", 0o600)
+    (NSIGHT_HOME / "provider").mkdir(parents=True, exist_ok=True)
+    nsight_credential.write_atomic(NSIGHT_HOME / "provider" / (agent + ".toml"),
+                    'preset = "%s"\ncredential = "%s"\n' % (preset_name, kind), 0o644)
+    dropped = sorted(set(old or {}) - {"preset", "credential"})
+    print("%s: %s, %s credential %s in %s" % (agent, preset_name, kind, "stored" if secret else "kept", secret_file))
+    if dropped:
+        print("note: the previous selection's overrides (%s) were dropped" % ", ".join(dropped))
+
+
+COMMANDS = {"check": cmd_check, "check-prices": cmd_check_prices, "prepare": cmd_prepare,
+            "presets": cmd_presets, "configure": cmd_configure, "allowlist-regex": cmd_allowlist_regex}
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(USAGE)
+        return 0 if argv else 2
+    fn = COMMANDS.get(argv[0])
+    if fn is None:
+        usage()
+    try:
+        fn(argv[1:])
+    except ci.ProviderError as e:
+        die(str(e))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

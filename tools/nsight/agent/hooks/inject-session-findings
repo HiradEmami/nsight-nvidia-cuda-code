@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+SubagentStart hook — hands a loop role the session's open findings that concern it.
+
+Findings are the adversary's durable lessons, recorded on its verdicts and folded into a
+ledger (`fold_frontier`'s `findings`). A coverage finding names a defect class the gate
+passes; a process finding is a mistake the roles keep making, addressed to the roles that
+make it.
+
+  - propose sees every open finding: coverage findings are what a harden cycle closes,
+    process findings what a refactor or harden can mechanize.
+  - adversary sees every open finding, so it cites one by id rather than raising it again.
+  - apply and verify see the process findings addressed to them.
+
+The ledger is capped in size by `format_findings` (MAX_FINDINGS_SHOWN). Fail-open: an
+unreadable log or bad input injects nothing and never blocks the role's start.
+"""
+from _nsight_hookio import emit_context, hook_payload, payload_role
+from _nsight_fold import format_findings
+from _nsight_knowledge import ACTING_ROLES, cycle_state, DECIDING_ROLE, framed
+
+
+def findings_block(role, ledger):
+    """The open findings a role is handed, framed; '' when there are none."""
+    if role == 'adversary':
+        body = format_findings(ledger)
+        label = 'open findings'
+        purpose = "the session's ledger — cite one by id rather than raise it again"
+        note = ('Process findings addressed to you are lessons about how this session must be '
+                'verified; audit against them.')
+    elif role == DECIDING_ROLE:
+        body = format_findings(ledger)
+        label, purpose = 'open findings', "the adversary's durable lessons this session"
+        note = ''
+    else:
+        body = format_findings(ledger, role=role, types=('process',))
+        label = f'session findings for the {role} role'
+        purpose = 'lessons the adversary recorded this session'
+        note = ('Each is a mistake an earlier cycle made here and how to avoid it; an exemplar '
+                'names an artifact that shows it done right.')
+    return framed(label, purpose, body + ('\n\n' + note if note else '')) if body else ''
+
+
+def main():
+    payload = hook_payload()
+    role = payload_role(payload)
+    if role not in ACTING_ROLES and role != DECIDING_ROLE:
+        return
+    emit_context(payload, 'SubagentStart', [findings_block(role, cycle_state()['findings'])])
+
+
+if __name__ == '__main__':
+    main()

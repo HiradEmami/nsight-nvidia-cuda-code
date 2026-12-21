@@ -1,0 +1,40 @@
+{
+  "_comment": "Maps each role to the knowledge topics it is handed at start. The domain owns this mapping; the inject-domain-knowledge hook reads it. Topics are <name>.md files in this directory. verify and adversary share measurement and interpretation, from opposite postures; adversary adds its verdicts. A role absent here is handed nothing. `propose` is the exception: it chooses the cycle's domain rather than being handed one, so its topics are not injected — they are what propose reads when judging whether this domain fits the change it is nominating. `intents` adds topics for one intent. `instrumentation` (adding and checking NVTX ranges) goes to a refactor cycle's apply. Checks that only some changes need (a fusion, a phase claim, added NVTX ranges) are files interpretation names by absolute path, read by verify and adversary for a change of that kind. Files under reference/ are named by absolute path and never injected.",
+  "description": "Making existing CUDA code faster — kernels and the pipeline around them, measured with nsys and diagnosed with ncu. Select when the code to change is already GPU code (.cu sources, CUDA kernels).",
+  "claim_evidence": {
+    "objective": [
+      {
+        "any_of": [
+          ".nsys-rep",
+          ".sqlite"
+        ],
+        "describe": "an nsys capture of each side (.nsys-rep, or its .sqlite export)"
+      }
+    ]
+  },
+  "roles": {
+    "propose": [
+      "altitude",
+      "interpretation"
+    ],
+    "apply": [
+      "correctness"
+    ],
+    "verify": [
+      "measurement",
+      "interpretation"
+    ],
+    "adversary": [
+      "measurement",
+      "interpretation",
+      "adversary"
+    ]
+  },
+  "intents": {
+    "refactor": {
+      "apply": [
+        "instrumentation"
+      ]
+    }
+  }
+}

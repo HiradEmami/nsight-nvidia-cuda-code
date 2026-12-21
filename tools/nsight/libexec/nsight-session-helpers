@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# nsight-session-helpers VERB NAME [ARG]...: run the core's operator-email helper
+# (nsight-notify-session, a no-op until `nsight configure notify`) and every installed integration's
+# session helper (nsight-integrations sessions) as `<helper> VERB NAME [ARG]...` — start, stop or
+# remove — the host processes that live as long as a session's pod. `start` skips an integration
+# the session's host record names as not set up (bin/nsight's _record_integrations writes it before
+# each launch); one the record does not name starts. Stop and remove reach every one, so a config
+# removed since the session started still cleans up. A failure is said and leaves the session
+# without that integration. Exits 0.
+set -uo pipefail
+here="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
+[ $# -ge 2 ] || { echo "usage: nsight-session-helpers VERB NAME [ARG]..." >&2; exit 2; }
+# An integration's host programs import the core's modules (this libexec) from PYTHONPATH, as
+# nsight_integrations.host_env sets it.
+export PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}"
+# Where the sockets are forwarded (podman in a VM) the brokers bind in a host-only directory,
+# not in the clone the agent can alter (nsight-socket-forward); empty elsewhere.
+bind=$("$here/nsight-socket-forward" hostdir "$2" 2>/dev/null) || bind=""
+not_set_up=""
+if [ "$1" = start ]; then
+    not_set_up=$("$here/nsight-hostrec" integrations "$2" 2>/dev/null | awk -F'\t' '$2 == "false" { print $1 }')
+fi
+NSIGHT_BROKER_BIND_DIR="$bind" "$here/nsight-notify-session" "$@" </dev/null \
+    || echo "nsight: the notify session helper '$1' failed; operator email is unavailable for this session" >&2
+while IFS=$'\t' read -r integration helper; do
+    if [ -n "$not_set_up" ] && printf '%s\n' "$not_set_up" | grep -qx -- "$integration"; then continue; fi
+    NSIGHT_BROKER_BIND_DIR="$bind" "$helper" "$@" </dev/null \
+        || echo "nsight: the $integration session helper '$1' failed; $integration is unavailable for this session" >&2
+done < <("$here/nsight-integrations" sessions)
+exit 0

@@ -1,0 +1,84 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Start Codex for an Nsight AI Agent session; the entrypoint execs this when NSIGHT_BACKEND=codex.
+#
+#   launch start    a new session: the orchestrator, told to begin
+#   launch resume   the session's most recent Codex conversation, or a new one if it has none
+#   launch review   `nsight session review`: nsight-review on the read-only clone, with no hooks
+#
+# Runs in the session clone. The roles, profiles and AGENTS.md are baked into CODEX_HOME by
+# agent/codex/build; the provider and hooks are in /etc/codex/config.toml.
+set -euo pipefail
+
+mode="${1:-start}"
+session="$PWD"
+export CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
+
+# The model provider, which the host chose (`nsight configure codex`) and rendered into
+# /etc/nsight/codex.toml, leads the user config: its top-level keys must come before any table.
+provider=/etc/nsight/codex.toml
+if [ ! -f "$provider" ]; then
+    echo "launch: no model provider configured; run 'nsight configure codex'" >&2
+    exit 1
+fi
+mkdir -p "$CODEX_HOME"
+if ! grep -qxF "$(head -n 1 "$provider")" "$CODEX_HOME/config.toml" 2>/dev/null; then
+    { cat "$provider"; cat "$CODEX_HOME/config.toml" 2>/dev/null || true; } > "$CODEX_HOME/config.toml.new"
+    mv "$CODEX_HOME/config.toml.new" "$CODEX_HOME/config.toml"
+fi
+
+# Skills: the baked ones, then the operator's mounted into the clone (which win a name clash),
+# where Codex looks for a user's skills.
+mkdir -p "$HOME/.agents/skills"
+for skill in "$HOME"/.claude/skills/*/ "$session"/.claude/skills/*/; do
+    if [ -d "$skill" ]; then
+        ln -sfn "${skill%/}" "$HOME/.agents/skills/$(basename "$skill")"
+    fi
+done
+
+# The session clone is a trusted project, so Codex asks nothing before it starts.
+python3 - "$CODEX_HOME/config.toml" "$session" <<'PY'
+import json, sys
+path, session = sys.argv[1:]
+table = '[projects.%s]' % json.dumps(session)
+try:
+    text = open(path).read()
+except FileNotFoundError:
+    text = ''
+if table not in text:
+    with open(path, 'a') as config:
+        config.write('\n%s\ntrust_level = "trusted"\n' % table)
+PY
+
+# What Claude's status line shows and Codex's cannot: the session and its substrate, and how to
+# detach. In scrollback mode this line stays above the transcript.
+name=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("name", ""))' \
+       "$session/.nsight/host.json" 2>/dev/null || true)
+substrate=$(nsight-session-config --root "$session" get substrate 2>/dev/null || true)
+printf '\033[1m⬢ %s\033[0m%s   \033[2mdetach: ctrl-\\ ctrl-q\033[0m\n' \
+    "${name:-$(basename "$session")}" "${substrate:+ · $substrate}"
+
+case "$mode" in
+    start|resume)
+        # Conversations live in the clone, beside the rest of the session's state, so resume
+        # and `nsight session share` find them.
+        mkdir -p "$session/.nsight/codex/sessions"
+        rm -rf "$CODEX_HOME/sessions"
+        ln -s "$session/.nsight/codex/sessions" "$CODEX_HOME/sessions"
+        if [ "$mode" = resume ] && [ -n "$(find "$session/.nsight/codex/sessions" -name '*.jsonl' -print -quit)" ]; then
+            exec codex resume --last -p orchestrator
+        fi
+        exec codex -p orchestrator "Begin."
+        ;;
+    review)
+        # nsight-review's Stop hook belongs to its close-out dispatch inside the session, and the
+        # clone is read-only here.
+        exec codex -p nsight-review -c features.hooks=false "Review this session"
+        ;;
+    *)
+        echo "launch: unknown mode '$mode' (start, resume or review)" >&2
+        exit 2
+        ;;
+esac

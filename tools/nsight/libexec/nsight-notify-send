@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Send one email to the operator through the session's notify broker.
+
+Usage:
+  nsight-notify-send < message                      headers, a blank line, then an HTML body
+  nsight-notify-send --subject S [--text] < body    the body alone (HTML, or plain text with --text)
+
+From the message's headers only Subject is used: the recipient, the sender and the server are the
+operator's, set on the host. Prints SENT (exit 0), or NOT SENT: <why> (exit 1); exit 2 is a usage error. Sends once;
+the caller does not retry.
+"""
+import sys
+from pathlib import Path
+
+import nsight_substrate
+
+TIMEOUT_S = 60
+SOCKET = ".nsight/notify.sock"
+
+
+def find_socket():
+    """The notify broker's socket (nsight_substrate.socket_path) of the clone the cwd is in, or
+    None."""
+    here = Path.cwd().resolve()
+    for d in (here, *here.parents):
+        path = nsight_substrate.socket_path(d, SOCKET)
+        if Path(path).is_socket():
+            return path
+    return None
+
+
+def split_message(raw):
+    """(subject, body): the Subject header of a headers-then-body message, and its body."""
+    head, sep, body = raw.partition("\n\n")
+    if sep and all(":" in line or line[:1] in " \t" for line in head.splitlines() if line):
+        for line in head.splitlines():
+            if line.lower().startswith("subject:"):
+                return line.split(":", 1)[1].strip(), body
+    return None, raw
+
+
+def main(argv):
+    subject, text_mode, it = None, False, iter(argv)
+    for a in it:
+        if a == "--subject":
+            subject = next(it, None)
+        elif a == "--text":
+            text_mode = True
+        else:
+            print("usage: nsight-notify-send [--subject S] [--text] < message", file=sys.stderr)
+            return 2
+    raw = sys.stdin.read().replace("\r\n", "\n")
+    header_subject, body = split_message(raw)
+    subject = subject or header_subject
+    if not subject:
+        print("NOT SENT: the message has no Subject header (or --subject)")
+        return 1
+    path = find_socket()
+    if path is None:
+        print("NOT SENT: operator email is not set up on this host (no notify broker for this "
+              "session; the operator runs `nsight configure notify`)")
+        return 1
+    request = {"op": "send", "subject": subject, ("text" if text_mode else "html"): body}
+    try:
+        nsight_substrate.call(path, request, TIMEOUT_S)
+    except nsight_substrate.Unreachable as e:
+        print("NOT SENT: the session's notify broker did not answer: %s" % e)
+        return 1
+    except nsight_substrate.Refused as e:
+        print("NOT SENT: %s" % e)
+        return 1
+    print("SENT")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

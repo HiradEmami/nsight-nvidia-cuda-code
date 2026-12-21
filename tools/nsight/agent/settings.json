@@ -1,0 +1,146 @@
+{
+  "disableAllHooks": false,
+  "promptCacheTtl": "1h",
+  "subagentPromptCacheTtl": "5m",
+  "skipDangerousModePermissionPrompt": true,
+  "tui": "default",
+  "statusLine": {
+    "type": "command",
+    "command": "/usr/local/libexec/nsight/statusline.sh",
+    "refreshInterval": 5
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/post-compact-inject"
+          }
+        ]
+      },
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/knowledge-inventory"
+          },
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/inject-session-config"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/task-notification"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/guard-session-config"
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/guard-cost-dispatch"
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Bash|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/nudge-ledger-read"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "propose|apply|verify|adversary",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/inject-intent-contract"
+          },
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/inject-domain-knowledge"
+          },
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/inject-session-findings"
+          },
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/inject-session-config"
+          },
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/emit-dispatch"
+          }
+        ]
+      },
+      {
+        "matcher": "nsight-review",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/inject-session-config"
+          },
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/emit-dispatch"
+          }
+        ]
+      },
+      {
+        "matcher": "nsight-notify",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/inject-session-config"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/deny-subagent-prompt"
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/libexec/nsight/hooks/notify-stop-failure"
+          }
+        ]
+      }
+    ]
+  }
+}

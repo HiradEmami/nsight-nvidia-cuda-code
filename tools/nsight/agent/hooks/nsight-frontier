@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Print the current workflow frontier from the session event log — on demand.
+
+This is how the orchestrator learns where it stands. The workflow Stop hooks
+(stop-<name>) are silent scribes — they only append events, they push
+nothing — so the orchestrator runs this after each subagent finishes (and on resume, or to re-check
+after a manual step) to fold .nsight/events.jsonl into the current frontier. It reads
+the log and folds it; it never writes.
+
+Prints, in order:
+  - COST BUDGET REACHED: while an essential meter's spend has reached the operator's budget for it
+    (cost_banner, read at print time, never in the fold), then CYCLE LIMIT REACHED: while the
+    next proposal waits on the operator's cycle limit (cycle_banner); always the first lines
+  - the OPEN OBLIGATIONS block (each type → its drain target); or "No open
+    obligations." when the frontier is empty
+  - CHECKPOINT: the floor — the last verified win, what every measurement compares against
+  - ORIGIN: the baseline's commit, what the close-out measurement compares HEAD against
+  - ABOVE CHECKPOINT: the accepted commits HEAD carries above the floor, when there are any
+  - CYCLE: the cycle in flight (0 is the baseline)
+  - CONFIG DRIFT: .nsight/session.yaml differs from the config the ledger last recorded
+  - CYCLE DOMAIN: the knowledge domain this cycle's proposal named, if it named one
+  - CYCLE INTENT: the intent this cycle's proposal runs under
+  - REVIEW: the report of the latest close-out review, if any
+  - E2E: the report of the latest close-out measurement of origin against HEAD, if any
+  - OPEN FINDINGS: the adversary's findings no accepted cycle has closed yet
+  - REPORT: the most recent report pointer (read-only), if any
+  - ARTIFACTS: the artifacts of the newest event that has any; a long list names each
+    subdirectory once with its file count
+
+Usage: nsight-frontier   (reads .nsight/events.jsonl at the repository's root)
+Exits 0 even with no log, so it drops into any inspection step.
+"""
+from _nsight_fold import git_root, read_events
+from _nsight_hooklib import frontier_text
+
+
+def main():
+    # The session's log, from its root: the caller may have cd'd below it. The host record and
+    # the meters' readings sit beside the log, under <root>/.nsight.
+    root = git_root()
+    print(frontier_text(read_events(root), root) or 'No workflow events yet.')
+
+
+if __name__ == '__main__':
+    main()

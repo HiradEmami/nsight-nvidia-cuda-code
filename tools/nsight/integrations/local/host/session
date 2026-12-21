@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run a session's local GPU broker alongside its pod.
+
+Usage:
+  nsight-local-session start  NAME CLONE   start the broker if this host can run local jobs
+  nsight-local-session stop   NAME         stop the broker and remove its job containers
+  nsight-local-session remove NAME         stop the broker and delete its state
+  nsight-local-session status NAME         print running / stopped / unavailable (and why,
+                                        on stderr)
+
+A host that cannot run local jobs (not Linux, no GPU, no CDI spec) is a silent no-op
+for `start`. `stop` and `remove` never ask the host: a session with state (a broker, its
+containers, its files) is cleaned up even when the GPU probe fails. State (pid, log,
+scratch, cache, audit) lives in $NSIGHT_HOME/local/sessions/NAME. nsightbrokers.lifecycle.SessionHelper
+does the rest.
+
+Test-only, honoured only with NSIGHT_LOCAL_TEST=1: NSIGHT_LOCAL_NO_GPU=1 starts the broker
+with --no-gpu (and skips the probe), NSIGHT_LOCAL_BROKER names a stand-in broker, and
+NSIGHT_LOCAL_START_WAIT_S the start timeout. NSIGHT_LOCAL_PODMAN names the podman binary.
+"""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import nsight_hostrec
+from nsight_local.hostcheck import CDI_SPECS
+from nsight_local.hostcheck import unavailable_reason
+from nsightbrokers.lifecycle import SessionHelper
+
+HERE = Path(__file__).resolve().parent
+NSIGHT_HOME = nsight_hostrec.nsight_home()
+TESTING = os.environ.get("NSIGHT_LOCAL_TEST") == "1"
+NO_GPU = TESTING and os.environ.get("NSIGHT_LOCAL_NO_GPU") == "1"
+STAND_IN = os.environ.get("NSIGHT_LOCAL_BROKER") if TESTING else None
+SESSIONS = NSIGHT_HOME / "local" / "sessions"
+
+
+def unavailable():
+    """Why this host cannot run local jobs, or None."""
+    if NO_GPU:
+        return None
+    cdi = os.environ.get("NSIGHT_LOCAL_CDI_SPECS")
+    return unavailable_reason(os.environ.get("NSIGHT_LOCAL_NVIDIA_SMI", "nvidia-smi"),
+                              tuple(cdi.split(":")) if cdi else CDI_SPECS)
+
+
+def configured():
+    why = unavailable()
+    return ("unavailable", why) if why else None
+
+
+def command(name, clone):
+    cmd = [STAND_IN] if STAND_IN else [sys.executable, str(HERE / "broker")]
+    cmd += ["--session", name, "--clone", str(clone)]
+    return cmd + (["--no-gpu"] if NO_GPU else [])
+
+
+def remove_containers(name):
+    """Remove the session's job containers, which a killed broker leaves behind. A session with
+    no state on a host that cannot run local jobs is left alone (no podman call)."""
+    if not (SESSIONS / name).exists() and unavailable():
+        return
+    podman = os.environ.get("NSIGHT_LOCAL_PODMAN", "podman")
+    own = re.compile(r"nsight-local-%s-(j\d+|probe|home|limits)" % re.escape(name))
+    try:
+        out = subprocess.run([podman, "ps", "-a", "--filter", "name=^nsight-local-%s-" % name,
+                              "--format", "{{.Names}}"], capture_output=True, text=True,
+                             timeout=60)
+        for cname in out.stdout.split():
+            if own.fullmatch(cname):
+                subprocess.run([podman, "rm", "-f", "-t", "0", cname], capture_output=True,
+                               timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+# The broker settles what a dead broker left (podman calls) after it binds its socket.
+HELPER = SessionHelper(
+    "local", "local", "local jobs", sessions=SESSIONS,
+    broker=Path(STAND_IN) if STAND_IN else HERE / "broker",
+    configured=configured, command=command, stop_extra=remove_containers,
+    start_wait_s=float(os.environ.get("NSIGHT_LOCAL_START_WAIT_S", 60)) if TESTING else 60,
+    stop_wait_s=75)
+
+if __name__ == "__main__":
+    sys.exit(HELPER.main(sys.argv[1:], __doc__))

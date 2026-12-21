@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Copies files or directories into a session. Runs as the operator.
+
+Usage: nsight-session-inject <session-name> <src-path> [<dest-relpath>]
+  src-path:      absolute path to a file or directory on the host
+  dest-relpath:  path relative to the session root (default: basename of src)
+
+Like `rsync -a SRC/ DEST/` for a directory (merged into DEST: files overwritten, nothing
+deleted; regular files keep their mode bits and mtime, symlinks are copied as symlinks,
+anything else is skipped) and `rsync -a SRC DEST` for a file (DEST/<name> when DEST is a
+directory). DEST is then listed in the clone's .git/info/exclude.
+
+The clone is the agent's: below the session directory every path is walked one component
+at a time from a directory fd without following a symlink (nsight_safefs), so a symlink the
+agent planted in DEST, a parent of it, .git, .git/info or the exclude file is an error or
+replaced, never written through. Directories it creates get the default mode.
+"""
+import os
+import stat
+import sys
+from pathlib import Path, PurePosixPath
+
+import nsight_hostrec
+import nsight_safefs
+
+PROG = "nsight-session-inject"
+NO_LIMIT = 1 << 62
+EXCLUDE_MAX = 1 << 20
+
+
+def die(msg):
+    print("%s: %s" % (PROG, msg), file=sys.stderr)
+    sys.exit(1)
+
+
+def dest_parts(rel):
+    p = PurePosixPath(rel)
+    if not rel or p.is_absolute() or ".." in p.parts or not p.parts:
+        die("dest-relpath must be relative and within the session root")
+    return p.parts
+
+
+def exclude(root_fd, dest_rel):
+    """List dest_rel in .git/info/exclude, when that is a regular file; best effort."""
+    try:
+        info = nsight_safefs.walk_dir(root_fd, (".git", "info"))
+    except ValueError:
+        return "no plain .git/info directory"
+    try:
+        try:
+            fd = os.open("exclude", os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=info)
+        except OSError as e:
+            return "cannot open .git/info/exclude: %s" % e.strerror
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > EXCLUDE_MAX:
+                return ".git/info/exclude is not a small regular file"
+            os.lseek(fd, 0, os.SEEK_SET)
+            lines = os.read(fd, EXCLUDE_MAX).decode(errors="replace").splitlines()
+            if dest_rel not in lines:
+                os.write(fd, ("\n%s\n" % dest_rel).encode())
+        finally:
+            os.close(fd)
+    finally:
+        os.close(info)
+    return None
+
+
+def main():
+    if len(sys.argv) < 3 or not sys.argv[1] or not sys.argv[2]:
+        die("Usage: nsight-session-inject <session-name> <src-path> [<dest-relpath>]")
+    # The operator's own source: a symlink at its top is followed, once, here (as `nsight
+    # session inject` does); nothing inside the clone ever is.
+    name, src = sys.argv[1], Path(os.path.realpath(sys.argv[2]))
+    dest_rel = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else src.name
+    sessions = Path(os.environ.get("NSIGHT_SESSIONS") or Path.home() / ".nsight-sessions")
+    nsight_home = nsight_hostrec.nsight_home()
+    if "/" in name or name in ("", ".", "..") \
+            or not (nsight_home / "sessions" / name / "host.json").is_file():
+        die("session '%s' not found" % name)
+    if not os.path.lexists(src):
+        die("source not found: %s" % src)
+    parts = dest_parts(dest_rel)
+    dest_rel = "/".join(parts)
+
+    root = nsight_safefs.open_root(sessions / name)  # the session directory itself: trusted
+    try:
+        src_parent = nsight_safefs.open_root(src.parent)  # the operator's own path
+        try:
+            if src.is_dir() and not src.is_symlink():
+                dst = nsight_safefs.walk_dir(root, parts, create=True)
+                try:
+                    sfd = nsight_safefs.walk_dir(src_parent, (src.name,))
+                    try:
+                        nsight_safefs.copy_tree(sfd, dst, NO_LIMIT)
+                    finally:
+                        os.close(sfd)
+                finally:
+                    os.close(dst)
+            else:
+                target = parts
+                try:
+                    d = nsight_safefs.walk_dir(root, parts)
+                except ValueError:
+                    d = None
+                if d is not None:  # an existing plain directory: the file goes inside
+                    os.close(d)
+                    target = parts + (src.name,)
+                parent = nsight_safefs.walk_dir(root, target[:-1], create=True)
+                os.close(parent)
+                if nsight_safefs.copy_entry(src_parent, src.name, root, "/".join(target),
+                                         NO_LIMIT) is None:
+                    die("not a regular file or symlink: %s" % src)
+        finally:
+            os.close(src_parent)
+        problem = exclude(root, dest_rel)
+    except ValueError as e:
+        die(str(e))
+    except RecursionError:
+        die("the source tree is too deep to copy")
+    except OSError as e:
+        die(os.strerror(e.errno) if e.errno else str(e))
+    finally:
+        os.close(root)
+    if problem:
+        print("%s: %s not added to .git/info/exclude: %s" % (PROG, dest_rel, problem),
+              file=sys.stderr)
+    print("Injected %s → %s/%s" % (src.name, name, dest_rel))
+
+
+if __name__ == "__main__":
+    main()

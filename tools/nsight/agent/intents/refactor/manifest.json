@@ -1,0 +1,8 @@
+{
+  "description": "Restructure the code without changing what it computes: consolidate duplication, remove dead code, extract or split a routine, make a region callable or its parallelism visible so a later change can move or rewrite it. The gate's outputs are unchanged, and the objective is expected to hold. Choose it for a review [change] finding, for structure that is slowing later work, or to prepare the next move. A change expected to move the objective is an advance, including one a refactor makes possible.",
+  "roles": {
+    "apply": ["contract"],
+    "verify": ["contract"],
+    "adversary": ["contract"]
+  }
+}

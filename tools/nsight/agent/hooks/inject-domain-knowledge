@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+SubagentStart hook — seeds a loop role with its cycle's domain knowledge.
+
+The role bodies (propose/apply/verify/adversary) are domain-agnostic: they say what the
+role DOES, not what is true about the domain. The domain FACTS live in
+knowledge/<domain>/<topic>.md and are injected here at role start, so a role opens with
+exactly the reference its job needs. The cycle's intent contract and the session's findings
+arrive from inject-intent-contract and inject-session-findings, each in a block of its own.
+
+Wiring — one rule: the cycle's domain is whatever its proposal named.
+
+  - A proposal MAY name the domain its change belongs to (`proposal.domain`); the fold carries
+    it as cycle_domain. The roles ACTING on that proposal — apply, verify, adversary — are
+    seeded with that domain's facts. A proposal that named none means the cycle has no domain,
+    and they are seeded with nothing (a generic cycle).
+  - Each domain owns the role→topics mapping in its own knowledge/<domain>/manifest.json. The
+    hook reads that manifest, concatenates the topic files the role maps to, and injects them
+    as factual additionalContext. Adding a domain is entirely a knowledge/<domain>/ directory
+    (topics + manifest) — no hook change. A topic named `<other>/<topic>` is another
+    installed domain's topic, shared rather than copied.
+  - A domain manifest may also map one intent and role to topics of its own
+    (`"intents": {<intent>: {<role>: [topics]}}`), injected after the domain's role topics.
+  - A manifest with `"abstract": true` is a base: domains built on it name its topics as
+    `<base>/<topic>`. No cycle runs under a base — propose is never offered it, and an acting
+    role in a cycle that names one is warned and pointed at the domains built on it.
+
+propose is the exception: it CHOOSES the domain, so it is given the means to decide rather
+than any domain's topics:
+
+  - every selectable domain's `description` selector — what each domain is for — and the
+    files its manifest maps propose to, resolved to paths (a base's shared topic included);
+  - WHERE the knowledge lives and how it is laid out, so it can read the topics that bear on
+    the choice (it has Read/Glob/Grep and the tree is world-readable);
+  - the domain the PREVIOUS cycle ran under, on its own line.
+
+No domain's topic files are pre-injected into propose: pre-loading one would bias the choice
+it exists to make.
+
+Knowledge is baked into the image at /usr/local/share/nsight/knowledge/<domain>/ (the same tree
+as agent/knowledge/ in the repo): <topic>.md files plus a manifest.json.
+
+Size: over the injection cap, the role is handed the topic files by absolute path and told
+to read them. The session-start inventory warns about the same condition, computed by the
+same helpers.
+
+Fail-open: any missing file/manifest, unknown domain/role, or bad input injects nothing and
+never blocks the role's start. The one thing it is LOUD about is a cycle domain that does not
+resolve: the acting role is told its facts are missing, because silence there reads as "this
+domain has nothing to say" and the role proceeds on no facts with nobody informed.
+"""
+from _nsight_hookio import emit_context, hook_payload, payload_role
+from _nsight_knowledge import (ACTING_ROLES, cycle_state, DECIDING_ROLE, domain_dir,
+                            domain_knowledge_block, domain_topic_texts, domain_topics,
+                            domains_built_on, framed, installed_domains, is_abstract,
+                            KNOWLEDGE_ROOT, manifest_topics, read_manifest, topic_path)
+
+
+def _domain_descriptions():
+    """Every selectable domain as (name, description, propose topic paths) sorted by name —
+    what propose chooses among. A domain whose manifest is unreadable or carries no description
+    is still listed, with the problem in place of the description: it IS selectable, so hiding
+    it would leave propose unable to name a domain the acting roles would be seeded from. A
+    base (abstract) domain is left out: no cycle runs under it. The propose topics are resolved
+    to files, a base's shared topic included, and only existing files are listed. Names are
+    lowercased to match how a proposal's domain is recorded."""
+    out = []
+    for d in installed_domains():
+        manifest = read_manifest(d)
+        if is_abstract(manifest):
+            continue
+        desc = manifest.get('description', '')
+        desc = desc.strip() if isinstance(desc, str) else ''
+        paths = [p for p in (topic_path(d, t) for t in
+                             manifest_topics(manifest.get('roles'), DECIDING_ROLE))
+                 if p is not None and p.is_file()]
+        out.append((d.name.lower(), desc or '(no description — see the startup inventory)',
+                    paths))
+    return out
+
+
+def survey_block(prior):
+    """propose's decision kit: what domains exist, where to read them, and what the previous
+    cycle ran under. No topic files — propose reads every file listed under the domain it names,
+    and those of any domain it weighs, itself.
+
+    The previous cycle gets its own PREVIOUS CYCLE line: mid-port it is the strongest signal
+    about what work is in progress.
+    '' when nothing is installed (nothing to choose among)."""
+    installed = _domain_descriptions()
+    if not installed:
+        return ''
+    lines = []
+    for name, desc, paths in installed:
+        lines.append(f'- {name}: {desc}')
+        lines += [f'  Read in full before proposing under it: {p}' for p in paths]
+    lines.append('')
+    lines.append(f'PREVIOUS CYCLE: {prior}' if prior else
+                 'PREVIOUS CYCLE: none — the last proposal named no domain, or there has been none.')
+    lines += ['',
+              f'The domain facts are at {KNOWLEDGE_ROOT}/<domain>/ — one manifest.json naming the '
+              'topics each role is seeded with, plus a <topic>.md per topic. You are seeded with '
+              'none of them.']
+    return framed('knowledge domains available', "choose this cycle's domain", '\n'.join(lines))
+
+
+def unresolved_block(domain):
+    """The warning for a cycle domain that will deliver no facts to the acting role."""
+    return framed(
+        f'WARNING: no knowledge available for domain {domain!r}', 'your domain facts are missing',
+        f"This cycle's proposal named the domain {domain!r}, but no knowledge in this "
+        'session supplies facts for it to your role — it is not installed, its manifest is unreadable, '
+        'or that manifest maps your role to no readable topic. Proceed on the evidence and the '
+        'repository itself, and do not assume facts you have not been given. Say so in your '
+        'written report so the operator sees it.')
+
+
+def base_block(domain):
+    """The warning for a cycle that names a base domain: its topics reach a role only through
+    a domain built on it."""
+    users = domains_built_on(domain)
+    named = (' Name one of the domains built on it: ' + ', '.join(users) + '.') if users else ''
+    return framed(
+        f'WARNING: no knowledge available for domain {domain!r}', 'your domain facts are missing',
+        f"This cycle's proposal named {domain!r}, a base other domains build on; no cycle runs "
+        f'under it, so your role is handed none of its facts.{named} Proceed on the evidence '
+        'and the repository itself, and do not assume facts you have not been given. Say so in '
+        'your written report so the operator sees it.')
+
+
+def acting_block(domain, intent, role):
+    """An acting role's domain block: its topics, or the warning when the cycle's domain
+    names nothing that delivers them. '' for a generic cycle.
+
+    The warning covers an invalid name, no readable manifest, or a manifest mapping this role
+    to nothing readable."""
+    if not domain:
+        return ''
+    d = domain_dir(domain)
+    manifest = read_manifest(d) if d else {}
+    if is_abstract(manifest):
+        return base_block(domain)
+    texts = domain_topic_texts(d, domain_topics(manifest, role, intent)) if d else []
+    if not texts:
+        return unresolved_block(domain)
+    return domain_knowledge_block(domain, role, texts)
+
+
+def main():
+    payload = hook_payload()
+    role = payload_role(payload)
+    if role not in ACTING_ROLES and role != DECIDING_ROLE:
+        return
+    cycle = cycle_state()
+    if role == DECIDING_ROLE:
+        block = survey_block(cycle['last_domain'])
+    else:
+        block = acting_block(cycle['domain'], cycle['intent'], role)
+    emit_context(payload, 'SubagentStart', [block])
+
+
+if __name__ == '__main__':
+    main()

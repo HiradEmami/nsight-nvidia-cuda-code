@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Read and write the session config, .nsight/session.yaml. The only writer of that file.
+
+Usage:
+  nsight-session-config show                     the whole config
+  nsight-session-config get <field>              one value; a list prints one item per line;
+                                              `get substrate` prints <kind>:<gpu>
+  nsight-session-config set <field> <value>      validate, then write
+  nsight-session-config set substrate <kind>:<gpu>
+  nsight-session-config add constraints <text>   append one constraint
+  nsight-session-config unset <field>
+  nsight-session-config --operator describe      everything that defines the session, for
+                                              `nsight session summary` (host only: it shows the
+                                              orchestrator-private goal)
+  nsight-session-config check                    exit 0 when the baseline can start; else name
+                                              the missing fields
+  nsight-session-config fields                   every field, its writer, and what it holds
+  nsight-session-config meters                   the cost meters a budget can name, one per line
+
+The operator's limits, `limits.max_cycles` and `limits.cost_usd.<meter>`, are kept in the
+host record ($NSIGHT_HOME/sessions/<name>/host.json, <name> being the clone directory's), never
+in session.yaml: on the host --operator get, set, unset and show reach them there.
+
+Options (before the command):
+  --root <dir>   the session clone (default: the enclosing git repository)
+  --operator     the operator's write, from the host: frozen fields and limits are writable
+
+Host only, used by `nsight session create`:
+  nsight-session-config spec --check|--into <clone> [--spec <file>] [--no-intake] [--print <field>]...
+      [--build <cmd>] [--gate <cmd>] [--bench <cmd>] [--constraint <text>]...
+      [--goal <text>] [--done-when <text>] [--goal-context <file>] [--notes <file>]...
+      [--substrate <kind>:<gpu>] [--environment <image>] [--max-cycles <n>]
+      [--cost-budget <meter>=<usd>]... [--nsight-home <dir>]
+  --into also writes the spec's limits to the clone's host record.
+
+Exit status: 0 done; 1 refused or unset (the message says why); 2 usage.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import _nsight_session_config as sc
+
+# Present in every podman container: the agent's session, never the operator's host.
+IN_CONTAINER = Path('/run/.containerenv')
+
+
+def die(msg, code=1):
+    sys.stderr.write(f'nsight-session-config: {msg}\n')
+    sys.exit(code)
+
+
+def default_root():
+    try:
+        out = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True,
+                             text=True, check=True).stdout.strip()
+        return Path(out)
+    except (OSError, subprocess.CalledProcessError):
+        return Path.cwd()
+
+
+def _libexec_import(name):
+    """A host module from libexec: beside this script when installed (already on sys.path),
+    in libexec/ in the repository."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'libexec'))
+    try:
+        return __import__(name)
+    finally:
+        del sys.path[0]
+
+
+def hostrec():
+    """nsight_hostrec, the host record's keeper: on the host only."""
+    if IN_CONTAINER.exists():
+        raise sc.ConfigError('limits are the operator\'s, kept in the host record on the host')
+    try:
+        return _libexec_import('nsight_hostrec')
+    except ImportError:
+        raise sc.ConfigError('nsight_hostrec is not installed beside this tool; limits are '
+                             'written on the host')
+
+
+def warn_undeclared(key):
+    """On stderr, when the budget `key` names a meter no installed integration declares."""
+    warning = sc.undeclared_meter_warning(key)
+    if warning:
+        sys.stderr.write(f'nsight-session-config: {warning}\n')
+
+
+def warn_unpriced(root):
+    """On stderr, when the session's backend preset has no [prices] and does not report cost: an inference budget then
+    refuses the launch. Silent when the preset cannot be resolved."""
+    try:
+        rec = hostrec()
+        loaded = rec.load(session_name(root))
+        if 'backend_error' in loaded:
+            return
+        provider = _libexec_import('nsight_provider')
+        r = provider.resolve(loaded.get('backend', 'claude'), rec.nsight_home())
+        if provider.prices_file(r) is None:
+            sys.stderr.write(
+                f'nsight-session-config: warning: preset {r.agent}/{r.preset.name} has no [prices] and its provider does not report cost, '
+                'so the session cannot launch with limits.cost_usd.inference set: '
+                + provider.unpriced_fix(r, rec.nsight_home(), 'remove the budget with: nsight session config '
+                                        f'{session_name(root)} unset limits.cost_usd.inference')
+                + '\n')
+    except Exception:
+        pass
+
+
+def session_name(root):
+    return Path(os.path.abspath(root)).name
+
+
+def host_limits(root):
+    """The session's limits from its host record, as {field path: value}."""
+    return sc.limits_flat(hostrec().limits(session_name(root)))
+
+
+def show_value(value):
+    if isinstance(value, list):
+        return '\n'.join(value)
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    return str(value)
+
+
+def cmd_get(root, args, operator):
+    if len(args) != 1:
+        die('usage: get <field>', 2)
+    flat = sc.read_config(root)
+    if args[0] == 'substrate':
+        kind = flat.get('substrate.kind')
+        if not kind:
+            sys.exit(1)
+        gpu = flat.get('substrate.gpu')
+        print(f'{kind}:{gpu}' if gpu else kind)
+        return
+    sc.field(args[0])
+    if sc.limit_key(args[0]):
+        if not operator:
+            die(f'{args[0]} is the operator\'s, kept in the host record; the operator reads it '
+                f'with `nsight session config <name> get {args[0]}`')
+        flat = host_limits(root)
+    if args[0] not in flat:
+        sys.exit(1)
+    print(show_value(flat[args[0]]))
+
+
+def cmd_set(root, args, operator):
+    if len(args) != 2:
+        die('usage: set <field> <value>', 2)
+    path, value = args
+    key = sc.limit_key(path)
+    if key:
+        if not operator:
+            sc.update(root, {path: value})  # refused: the operator's
+        rec = hostrec()
+        try:
+            rec.set_limit(session_name(root), key, sc.field(path).check(value, path))
+        except rec.Refused as e:
+            die(f'{path}: {e}')
+        warn_undeclared(key)
+        if key == 'cost_usd.inference':
+            warn_unpriced(root)
+        return
+    if path == 'substrate':
+        changes = sc.parse_substrate(value)
+    elif path in sc.LIST_FIELDS:
+        changes = {path: [value]}
+    else:
+        changes = {path: value}
+    sc.update(root, changes, operator=operator)
+    # A command pasted from a wrapped terminal line carries a line break inside a word, which
+    # splits the command there.
+    lines = value.strip().splitlines()
+    if len(lines) > 1:
+        sys.stderr.write(f'nsight-session-config: {path} is now {len(lines)} lines; a line break '
+                         'ends a command unless the line ends with \\:\n')
+        for i, line in enumerate(lines, 1):
+            sys.stderr.write(f'{i:4}  {line}\n')
+
+
+def cmd_add(root, args, operator):
+    if len(args) != 2 or args[0] not in sc.LIST_FIELDS:
+        die(f'usage: add {"|".join(sc.LIST_FIELDS)} <text>', 2)
+    path, text = args
+    current = sc.read_config(root).get(path, [])
+    sc.update(root, {path: current + [text]}, operator=operator)
+
+
+def cmd_unset(root, args, operator):
+    if len(args) != 1:
+        die('usage: unset <field>', 2)
+    sc.field(args[0])
+    key = sc.limit_key(args[0])
+    if key:
+        if not operator:
+            sc.update(root, {args[0]: None})  # refused: the operator's
+        rec = hostrec()
+        try:
+            rec.unset_limit(session_name(root), key)
+        except rec.Refused as e:
+            die(f'{args[0]}: {e}')
+        return
+    sc.update(root, {args[0]: None}, operator=operator)
+
+
+def cmd_check(root):
+    missing = sc.missing_for_seed(sc.read_config(root))
+    if missing:
+        die('not ready for the baseline; set ' + ', '.join(missing))
+    print('ready')
+
+
+def cmd_describe(root, operator):
+    """Everything that defines the session, for the operator: identity, environment, goal,
+    config, ledger state, integrations. The goal is orchestrator-private, so only the
+    operator's host-side call shows it."""
+    if not operator:
+        die('describe shows the orchestrator-private goal; it is the operator\'s, from the '
+            'host: nsight session summary <name>')
+
+    def read(name):  # the agent's clone: no symlink followed, no FIFO opened, size capped
+        try:
+            return (sc.read_file(root, '.nsight/' + name) or b'').decode(errors='replace')
+        except (sc.ConfigError, OSError):
+            return ''
+
+    def indent(text):
+        return '\n'.join('  ' + line if line else '' for line in text.rstrip().splitlines())
+
+    try:
+        # The host's copy of the session's metadata, outside the clone (bin/nsight names it).
+        host_json = os.environ.get('NSIGHT_HOST_JSON')
+        meta = json.loads((Path(host_json).read_text() if host_json and Path(host_json).is_file()  # nsight-lint: ok validated just below
+                           else read('host.json')) or '{}')
+        # Every field validated (nsight_hostrec), as every host reader does.
+        meta = _libexec_import('nsight_hostrec').load(Path(root).name,
+                                                   rec=meta if isinstance(meta, dict) else {})
+        meta['source'] = meta.get('source_text', '?')
+    except ValueError:
+        meta = {}
+    out = []
+    rows = [('session', meta.get('name', Path(root).name)),
+            ('alias', meta.get('alias') or 'none'),
+            ('source', '%s (%s -> %s)' % (meta.get('source', '?'), meta.get('base') or 'HEAD',
+                                          meta.get('branch', '?'))),
+            ('created', '%s by %s' % (meta.get('created', '?'), meta.get('operator') or '?'))]
+    rows.append(('mounts', ', '.join('%s -> %s (ro)' % (m['host'], m['container'])
+                                     for m in meta.get('mounts') or []) or 'none'))
+    out += ['%-12s %s' % row for row in rows]
+
+    goal = re.sub(r'<!--.*?-->\s*', '', read('goal.md'), flags=re.S).strip()
+    out += ['', 'goal (.nsight/goal.md, orchestrator-private)',
+            indent(goal) if goal else '  not set yet']
+
+    flat, invalid = {}, None
+    try:
+        flat = sc.read_config(root)
+        config = sc.render(flat) if sc.config_path(root).exists() else ''
+    except sc.ConfigError as e:
+        config, invalid = read('session.yaml'), str(e)
+    events = sc.read_ledger(root)
+    out += ['', 'config (.nsight/session.yaml)', indent(config) if config else '  not written yet']
+    if invalid:
+        out.append('  INVALID: %s' % invalid)
+
+    out += ['', 'state']
+    seed = next((ev for ev in events if ev.get('role') == 'seed'), None)
+    if seed is None:
+        missing = sc.missing_for_seed(flat)
+        out.append('  not seeded: the commands, constraints and substrate can still change'
+                   + ('; the baseline still needs %s' % ', '.join(missing) if missing else ''))
+    else:
+        out.append('  seeded %s: commands, constraints and substrate are frozen'
+                   % seed.get('ts', ''))
+        changes = [ev for ev in events if ev.get('role') == 'config']
+        for ev in changes:
+            o = ev.get('outcome') or {}
+            for path, (old, new) in sorted((o.get('changes') or {}).items()):
+                out.append('  %s %s: %s -> %s (%s)' % (ev.get('ts', ''), path, old, new,
+                                                     o.get('by', '?')))
+        if not changes:
+            out.append('  no config changes since')
+        if sc.drift(root):
+            out.append('  CONFIG DRIFT: .nsight/session.yaml is not the config the ledger last '
+                       'recorded; it was written around nsight-session-config')
+
+    lim, errors = sc.limits_nested(meta.get('limits') or {}), meta.get('limit_errors') or []
+    out += ['', 'limits (the host record)',
+            indent(sc.mark_undeclared(sc.dump_yaml(lim))) if lim else '  none']
+    out += ['  INVALID: %s' % e for e in errors]
+
+    try:
+        env = json.loads(read('environment.json') or '{}')
+    except ValueError:
+        env = {}
+    if env:
+        out += ['', 'environment (.nsight/environment.json)',
+                '  %s, tools %s' % (env.get('reference', '?'), env.get('tools', 'none'))]
+
+    notify = meta.get('notify')
+    out += ['', 'operator email (.nsight/host.json, recorded at the last launch)',
+            '  notify: %s' % ('set up' if notify is True else 'not set up' if notify is False
+                              else 'not recorded yet')]
+    found = meta.get('integrations')
+    out += ['', 'integrations (.nsight/host.json, recorded at the last launch)']
+    out += (['  %s: %s' % (k, 'set up' if found[k] else 'not set up') for k in sorted(found)]
+            if isinstance(found, dict) else ['  not recorded yet'])
+    print('\n'.join(out))
+
+
+def cmd_fields():
+    for f in sc.FIELDS + sc.LIMIT_FIELDS:
+        print(f'{f.path:<24} {f.writer:<9} {f.help}')
+
+
+def cmd_meters():
+    print('\n'.join(sc.declared_meters() or []))
+
+
+def cmd_spec(args):
+    p = argparse.ArgumentParser(prog='nsight-session-config spec')
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--check', action='store_true')
+    mode.add_argument('--into', metavar='CLONE')
+    p.add_argument('--spec')
+    p.add_argument('--no-intake', action='store_true')
+    p.add_argument('--nsight-home')
+    p.add_argument('--print', dest='print_fields', metavar='FIELD', action='append', default=[])
+    for name in ('build', 'gate', 'bench', 'goal', 'done-when', 'goal-context', 'substrate',
+                 'environment', 'max-cycles'):
+        p.add_argument(f'--{name}')
+    p.add_argument('--constraint', action='append')
+    p.add_argument('--cost-budget', action='append')
+    p.add_argument('--notes', action='append')
+    a = p.parse_args(args)
+    flags = {k: v for k, v in vars(a).items()
+             if k not in ('check', 'into', 'spec', 'no_intake', 'nsight_home', 'print_fields')}
+    spec = sc.load_spec(a.spec, flags, no_intake=a.no_intake)
+    if a.into:
+        sc.install_spec(spec, a.into)
+        if spec.limits:  # the operator's, in the host record beside the clone's
+            if a.nsight_home:
+                os.environ['NSIGHT_HOME'] = a.nsight_home
+            rec = hostrec()
+            try:
+                for key, value in spec.limits.items():
+                    rec.set_limit(session_name(a.into), key, value)
+            except rec.Refused as e:
+                die(f'limits: {e}')
+            for key in sorted(spec.limits):
+                warn_undeclared(key)
+    for name in a.print_fields:   # one line each, empty when unset
+        sc.field(name)
+        key = sc.limit_key(name)  # a limit is the spec's, bound for the host record
+        if key is not None:
+            print(show_value(spec.limits[key]) if key in spec.limits else '')
+        else:
+            print(show_value(spec.config[name]) if name in spec.config else '')
+
+
+def main():
+    args = sys.argv[1:]
+    root, operator = None, False
+    while args and args[0].startswith('--') and args[0] in ('--root', '--operator'):
+        if args[0] == '--operator':
+            operator = True
+            args = args[1:]
+        else:
+            if len(args) < 2:
+                die('--root needs a directory', 2)
+            root, args = Path(args[1]), args[2:]
+    if operator and IN_CONTAINER.exists():
+        die('--operator is the operator\'s host-side write; it is refused inside the session')
+    if operator:  # on the host: the agent's text never reaches the terminal as escapes
+        nsight_jobs = _libexec_import('nsight_jobs')
+        sys.stdout = nsight_jobs.TerminalSafeStream(sys.stdout)
+        sys.stderr = nsight_jobs.TerminalSafeStream(sys.stderr)
+    if not args:
+        die(__doc__.split('\n\n')[1], 2)
+    cmd, rest = args[0], args[1:]
+    root = root or default_root()
+    try:
+        if cmd == 'show':
+            text = sc.render(sc.read_config(root)) if sc.config_path(root).exists() else ''
+            if operator:
+                lim = sc.limits_nested(hostrec().limits(session_name(root)))
+                if lim:
+                    text += sc.mark_undeclared(sc.dump_yaml({'limits': lim}))
+            sys.stdout.write(text)
+        elif cmd == 'get':
+            cmd_get(root, rest, operator)
+        elif cmd == 'set':
+            cmd_set(root, rest, operator)
+        elif cmd == 'add':
+            cmd_add(root, rest, operator)
+        elif cmd == 'unset':
+            cmd_unset(root, rest, operator)
+        elif cmd == 'check':
+            cmd_check(root)
+        elif cmd == 'describe':
+            cmd_describe(root, operator)
+        elif cmd == 'fields':
+            cmd_fields()
+        elif cmd == 'meters':
+            cmd_meters()
+        elif cmd == 'spec':
+            cmd_spec(rest)
+        else:
+            die(f'unknown command {cmd!r}\n' + __doc__.split('\n\n')[1], 2)
+    except sc.FlagError as e:
+        die(str(e), 2)  # a usage error
+    except sc.ConfigError as e:
+        die(str(e))
+    except RecursionError:
+        die('.nsight/session.yaml is nested too deeply to read')
+
+
+if __name__ == '__main__':
+    main()

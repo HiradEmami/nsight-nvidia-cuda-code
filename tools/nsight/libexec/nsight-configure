@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""`nsight configure [--json]` shows what is set up on this host and what to run next;
+`nsight configure <command>` sets up one thing.
+
+With no command it prints the status view (nsight_status): the host, the model providers, the GPU
+substrates and the services, and whether a session can be created (exit 0) or not (exit 1).
+--json prints the same data for a script.
+`help` lists the commands: the core's (the agents' model providers, operator email) and each
+installed integration's. A command asks only about what it sets up and keeps its settings under
+~/.nsight/credentials/ (private); run it as your regular user.
+"""
+import os
+import sys
+from pathlib import Path
+
+import nsight_hostrec
+import nsight_integrations
+import nsight_status
+
+HERE = Path(__file__).resolve().parent
+
+CORE = (
+    ('claude', "choose Claude Code's model provider and credential"),
+    ('codex', "choose Codex's model provider and credential"),
+    ('notify', "operator email: the agent's notifications through your own SMTP server"),
+)
+
+def first_sentence(text):
+    text = ' '.join(text.split())
+    cut = text.find('. ')
+    return text[:cut + 1] if cut != -1 else text
+
+
+VIEW_FLAGS = ('--json',)
+
+
+def listing(found):
+    lines = ['usage: nsight configure <command> [options]   (nsight configure <command> --help)',
+             '       nsight configure [--json]    what is set up, and what to run next', '']
+    rows = list(CORE) + [(i.configure.command, first_sentence(i.description))
+                         for i in found.integrations if i.configure]
+    width = max(len(name) for name, _ in rows)
+    for name, what in sorted(rows):
+        lines.append(f'  {name:<{width}}  {what}')
+    return '\n'.join(lines)
+
+
+def view(found, as_json):
+    home = nsight_hostrec.nsight_home()
+    rows = nsight_status.collect(found, home)
+    ready, text = nsight_status.readiness(rows)
+    print(nsight_status.to_json(rows, ready, text) if as_json else nsight_status.render(rows, text), end='' if not as_json else '\n')
+    return 0 if ready else 1
+
+
+def main(argv):
+    asks_help = argv[:1] == ['help'] or '-h' in argv or '--help' in argv
+    if os.geteuid() == 0 and not asks_help:
+        print("nsight-configure: do not run as root; what it stores goes in root's home, not yours.", file=sys.stderr)
+        return 1
+    found = nsight_integrations.discover(nsight_integrations.default_roots(HERE))
+    for problem in found.problems:
+        print(f'nsight-configure: {problem}', file=sys.stderr)
+    command = argv[0] if argv else None
+    if command in ('help', '-h', '--help'):
+        print(listing(found))
+        return 0
+    if command is None or command.startswith('--'):
+        unknown = [a for a in argv if a not in VIEW_FLAGS]
+        if unknown:
+            print(f"nsight-configure: unknown option '{unknown[0]}'\n\n{listing(found)}", file=sys.stderr)
+            return 2
+        return view(found, '--json' in argv)
+    if command in ('claude', 'codex'):
+        tool = HERE / 'nsight-provider'
+        os.execv(sys.executable, [sys.executable, str(tool), 'configure'] + argv)
+    if command == 'notify':
+        tool = HERE / 'nsight-notify-configure'
+        os.execv(sys.executable, [sys.executable, str(tool)] + argv[1:])
+    handler = found.configure_handler(command)
+    if handler is not None:
+        os.execve(str(handler), [str(handler)] + argv[1:], nsight_integrations.host_env())
+    print(f"nsight-configure: unknown command '{command}'\n\n{listing(found)}", file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

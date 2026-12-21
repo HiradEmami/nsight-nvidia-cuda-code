@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""stop-propose — frontmatter Stop hook for the propose role.
+
+Owns propose's outcome resolution; shared plumbing is run_hook. propose nominates the
+single next change, declares the loop done, or reports that it is blocked. Four outcomes:
+
+  - a PROPOSAL → {'proposal': {'requires_confirmation': bool, 'intent': str, ['domain': str],
+    ['closes': [F-<n>, ...]]}}
+    → fold opens
+    apply_required (or confirm_required when the move needs operator sign-off). The
+    technique/hypothesis lives in the prose `report` (moved to .nsight/summaries/ by run_hook); apply reads it and
+    owns the "how"; the record carries only the fold-relevant fields:
+    the confirmation flag, the cycle's `intent` (an INTENTS name — the contract the acting
+    roles work under, carried as cycle_intent), and `domain` when the proposal named the
+    knowledge domain its change belongs to (carried as cycle_domain), and `closes`, the
+    findings it closes once accepted.
+  - a TERMINAL → {'outcome': 'goal-met'|'no-move'} → fold CLOSES propose_required and opens
+    nothing → empty frontier = the loop's clean stop signal.
+  - BLOCKED → {'outcome': 'blocked'} → fold closes propose_required and opens
+    confirm_required: no change can land until the operator removes what the report names.
+  - UNPARSEABLE (none of these) → {} → propose_required STAYS OPEN = the stuck signal, structurally
+    distinct from a clean stop. A proposal whose intent is refused (see refusal) is the same,
+    recorded as {'refused': <reason>} so the next propose is told why.
+"""
+from _nsight_fold import FIRST_INTENT, fold_frontier, INTENTS, read_events
+from _nsight_hooklib import run_hook
+
+_TERMINALS = ('goal-met', 'no-move')
+
+
+def _first_proposal():
+    """Whether no proposal has been recorded yet this session — this one is turn zero."""
+    try:
+        folded = fold_frontier(read_events())
+        return folded['last_proposal'] is None
+    except Exception:
+        return False
+
+
+def refusal(intent):
+    """Why a proposal naming `intent` is not recorded after turn zero, or '' if it may be.
+    inject-intent-contract hands the reason to the next propose."""
+    if not isinstance(intent, str) or intent.strip().lower() not in INTENTS:
+        return (f'proposal intent {intent!r} is not one of {", ".join(INTENTS)} — every '
+                f'proposal names exactly one')
+    if intent.strip().lower() == FIRST_INTENT:
+        return (f'proposal intent {FIRST_INTENT!r} records the origin and is the first '
+                f'proposal only — name the intent of the change you are proposing')
+    return ''
+
+
+def resolve(rec):
+    if rec is None:
+        return {}, ['    (no parseable proposal — propose_required stays open)']
+
+    proposal = rec.get('proposal')
+    if isinstance(proposal, dict):
+        # Every proposal names its intent. The first proposal is the baseline whatever it
+        # names (the fold enforces the same). After it, a proposal naming no intent, one
+        # outside INTENTS, or the baseline is not one the acting roles can work under:
+        # unparseable, so propose_required stays open, and the reason is recorded for the
+        # next propose.
+        if _first_proposal():
+            intent = FIRST_INTENT
+        else:
+            reason = refusal(proposal.get('intent'))
+            if reason:
+                return {'refused': reason}, [f'    ({reason} — propose_required stays open)']
+            intent = proposal['intent'].strip().lower()
+        rc = bool(proposal.get('requires_confirmation'))
+        out = {'requires_confirmation': rc, 'intent': intent}
+        summary = [f'    proposal: requires_confirmation={rc}', f'    intent: {intent}']
+        # An optional knowledge domain for this cycle, recorded only when the proposal named
+        # one: absent means the cycle runs with no domain facts. Normalized here so the log
+        # holds one canonical form.
+        domain = proposal.get('domain')
+        if isinstance(domain, str) and domain.strip():
+            out['domain'] = domain.strip().lower()
+            summary.append(f'    domain: {out["domain"]}')
+        # The findings this change closes once accepted (F-<n> ids from the ledger).
+        closes = proposal.get('closes')
+        closes = [c.strip().upper() for c in closes if isinstance(c, str) and c.strip()] \
+            if isinstance(closes, list) else []
+        if closes:
+            out['closes'] = closes
+            summary.append(f'    closes: {", ".join(closes)}')
+        return {'proposal': out}, summary
+
+    terminal = rec.get('outcome')
+    if terminal in _TERMINALS:
+        return {'outcome': terminal}, [f'    outcome: {terminal} (loop may stop)']
+    if terminal == 'blocked':
+        return {'outcome': 'blocked'}, ['    outcome: blocked (the operator decides)']
+
+    # Neither a proposal nor a recognized terminal → unparseable → stays open.
+    return {}, ['    (no proposal, no goal-met/no-move terminal and not blocked — '
+                'propose_required stays open)']
+
+
+if __name__ == '__main__':
+    run_hook('propose', resolve)

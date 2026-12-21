@@ -1,0 +1,2 @@
+# The Modal broker's package, installed into $NSIGHT_HOME/modal/venv by `nsight configure modal`.
+modal>=1.6,<1.7

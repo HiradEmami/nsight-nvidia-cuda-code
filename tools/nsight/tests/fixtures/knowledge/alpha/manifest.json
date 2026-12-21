@@ -1,0 +1,19 @@
+{
+  "_comment": "Test fixture domain. Mirrors the real manifest shape; content is deliberately synthetic so mechanism tests do not break when real knowledge is reworded.",
+  "description": "ALPHA-SELECTOR test domain \u2014 one of two fixtures the multi-domain mechanism tests choose between.",
+  "roles": {
+    "propose": [
+      "one"
+    ],
+    "apply": [
+      "one",
+      "two"
+    ],
+    "verify": [
+      "two"
+    ],
+    "adversary": [
+      "two"
+    ]
+  }
+}

@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Build Nsight AI Agent's tools bundles: what every job gets beside the session's environment, for each
+CPU architecture whatever this host's is. A bundle holds Nsight Systems and Nsight Compute at
+the agent's versions (so a report opens in the agent) and a static ccache, under bin/; jobs
+put /opt/nsight-tools/bin first on PATH.
+
+Usage:
+  nsight-tools build [--nsys VERSION] [--ncu VERSION] [--ccache VERSION] [--arch amd64,arm64]
+                  [--force]
+      Fetch NVIDIA's nsight-systems-cli and nsight-compute packages for each architecture
+      from NVIDIA's devtools apt repository and unpack them as they ship (never run them, so
+      any host builds every architecture), add ccache (upstream's static binary, else a
+      static build in a container of this host's architecture; either is kept in
+      $NSIGHT_HOME/tools/ccache/ and reused), and write
+      $NSIGHT_HOME/tools/<key>/<arch>/ and <arch>.tar.gz, with
+      <key> = nsys-<version>-ncu-<version>-ccache-<version>. Makes <key> current. An
+      architecture already built for <key> is kept, unless --force; a version the
+      repository does not have is refused.
+
+`make build` runs `nsight-tools build` after the agent image, whose Nsight versions it reads.
+Exit status: 0 done; 1 failed (the message says why); 2 usage.
+"""
+import argparse
+import functools
+import gzip
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+
+import nsight_credential
+import nsight_hostrec
+import nsight_podman
+
+NSIGHT_HOME = nsight_hostrec.nsight_home()
+TOOLS = NSIGHT_HOME / "tools"
+PODMAN = os.environ.get("NSIGHT_TOOLS_PODMAN", "podman")
+AGENT_IMAGE = nsight_podman.agent_flags("image", "agent")[0]
+DEVTOOLS_REPO = os.environ.get("NSIGHT_TOOLS_DEVTOOLS_REPO",
+                               "https://developer.download.nvidia.com/devtools/repos/ubuntu2404")
+CCACHE_RELEASES = os.environ.get("NSIGHT_TOOLS_CCACHE_RELEASES",
+                                 "https://github.com/ccache/ccache/releases/download")
+CCACHE_VERSION = "4.10.2"
+ARCHES = ("amd64", "arm64")
+CCACHE_ARCH = {"amd64": "x86_64", "arm64": "aarch64"}
+HOST_ARCH = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64", "amd64": "amd64"}
+
+
+class Failed(Exception):
+    pass
+
+
+def host_arch():
+    return HOST_ARCH.get(platform.machine(), platform.machine())
+
+
+def fetch(url):
+    try:
+        with urllib.request.urlopen(url, timeout=600) as r:
+            return r.read()
+    except OSError as e:
+        raise Failed("cannot download %s: %s" % (url, e))
+
+
+# The packages a bundle takes from the devtools repository, by the tool's name in a key.
+PACKAGES = {"nsys": "nsight-systems-cli", "ncu": "nsight-compute"}
+TITLES = {"nsys": "Nsight Systems", "ncu": "Nsight Compute"}
+
+
+def agent_versions():
+    """{"nsys": version, "ncu": version} of the agent image's devtools packages; a tool the
+    image does not have is absent."""
+    try:
+        out = subprocess.run([PODMAN, "run", "--rm", "--entrypoint", "/bin/sh", AGENT_IMAGE,
+                              "-c", "dpkg-query -W -f '${Package}\\n' 'nsight-*'"],
+                             capture_output=True, text=True, timeout=300).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    found = {}
+    for tool, package in PACKAGES.items():
+        m = re.search(r"^%s-(\d{4}\.\d+\.\d+)$" % re.escape(package), out, re.M)
+        if m:
+            found[tool] = m.group(1)
+    return found
+
+
+# -- Nsight Systems and Nsight Compute -------------------------------------------------
+
+@functools.lru_cache(maxsize=None)
+def index(arch):
+    """The devtools repository's package index for an architecture, fetched once a build."""
+    return gzip.decompress(fetch("%s/%s/Packages.gz" % (DEVTOOLS_REPO, arch))).decode()
+
+
+def package(tool, arch, version):
+    """The url of a tool's package at VERSION for an architecture. A missing version is
+    refused: the bundle's tools must be the agent's, so a report opens in the agent."""
+    name = PACKAGES[tool]
+    found = {}
+    for stanza in index(arch).split("\n\n"):
+        fields = dict(re.findall(r"^(\w[\w-]*): (.*)$", stanza, re.M))
+        m = re.fullmatch(r"^%s-(\d{4}\.\d+\.\d+)$" % re.escape(name), fields.get("Package", ""))
+        if m and fields.get("Filename"):
+            found[m.group(1)] = fields["Filename"]
+    if not found:
+        raise Failed("the devtools repository for %s lists no %s package" % (arch, name))
+    if version not in found:
+        newest = sorted(found, key=lambda v: tuple(int(x) for x in v.split(".")))[-3:]
+        raise Failed("%s %s is not in the %s devtools repository (it has %s, ...); pin a "
+                     "version it has in harness/images/agent/Dockerfile and run `make build`"
+                     % (name, version, arch, ", ".join(reversed(newest))))
+    filename = found[version]
+    return "%s/%s/%s" % (DEVTOOLS_REPO, arch,
+                         filename[2:] if filename.startswith("./") else filename)
+
+
+def deb_data(deb):
+    """The data member of a .deb (an ar archive) as (name, bytes)."""
+    if deb[:8] != b"!<arch>\n":
+        raise Failed("not a .deb archive")
+    pos = 8
+    while pos + 60 <= len(deb):
+        header = deb[pos:pos + 60]
+        name = header[:16].decode().strip().rstrip("/")
+        size = int(header[48:58].decode().strip())
+        body = deb[pos + 60:pos + 60 + size]
+        if name.startswith("data.tar"):
+            return name, body
+        pos += 60 + size + (size % 2)
+    raise Failed("the .deb has no data member")
+
+
+def unpack_data(name, body, dest):
+    if name.endswith((".xz", ".gz", ".tar")):
+        with tarfile.open(fileobj=io.BytesIO(body)) as tar:
+            try:
+                tar.extractall(dest, filter="tar")
+            except TypeError:  # Python before 3.12
+                tar.extractall(dest)
+    elif name.endswith(".zst"):
+        proc = subprocess.run(["tar", "--zstd", "-x", "-C", str(dest)], input=body,
+                              capture_output=True)
+        if proc.returncode != 0:
+            raise Failed("unpacking %s needs tar with zstd: %s" % (name, proc.stderr.decode()))
+    else:
+        raise Failed("unknown .deb data member %s" % name)
+
+
+# Where each package keeps its command, under its opt/nvidia/<product>/<version>/ tree.
+COMMANDS = {"nsys": "bin/nsys", "ncu": "ncu"}
+
+
+def add_tool(tool, arch, version, root):
+    """A tool for `arch` under root/<package>/, as NVIDIA's package ships it, with
+    root/bin/<tool> leading to its command."""
+    url = package(tool, arch, version)
+    print("nsight-tools: %s %s %s (%s)" % (arch, TITLES[tool], version, url.split("/")[-1]),
+          file=sys.stderr)
+    with tempfile.TemporaryDirectory(prefix="nsight-tools-") as tmp:
+        unpack_data(*deb_data(fetch(url)), tmp)
+        commands = sorted(Path(tmp).glob("opt/nvidia/*/*/" + COMMANDS[tool]))
+        if not commands:
+            raise Failed("the %s %s package holds no opt/nvidia/<product>/<version>/%s"
+                         % (arch, PACKAGES[tool], COMMANDS[tool]))
+        tree = commands[-1].parents[len(Path(COMMANDS[tool]).parts) - 1]
+        shutil.copytree(tree, root / PACKAGES[tool], symlinks=True)
+    (root / "bin").mkdir(exist_ok=True)
+    (root / "bin" / tool).symlink_to("../%s/%s" % (PACKAGES[tool], COMMANDS[tool]))
+
+
+# -- ccache ------------------------------------------------------------------------------
+
+def add_ccache(arch, version, root):
+    """A static ccache for `arch` at root/bin/ccache: upstream's binary when it publishes
+    one, else built statically in a container when `arch` is this host's. Returns the
+    version, or None when neither is possible. Kept in $NSIGHT_HOME/tools/ccache/ for the next
+    build of the same version."""
+    name = "ccache-%s-linux-%s" % (version, CCACHE_ARCH[arch])
+    kept = TOOLS / "ccache" / name
+    if kept.is_file():
+        shutil.copy(kept, root / "bin" / "ccache")
+        (root / "bin" / "ccache").chmod(0o755)
+        return version
+    try:
+        data = fetch("%s/v%s/%s.tar.xz" % (CCACHE_RELEASES, version, name))
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            member = tar.getmember("%s/ccache" % name)
+            (root / "bin" / "ccache").write_bytes(tar.extractfile(member).read())
+    except (Failed, KeyError, tarfile.TarError):
+        if arch != host_arch():
+            print("nsight-tools: no static ccache %s for %s upstream, and this %s host cannot "
+                  "build one; the %s bundle has no ccache (jobs use the environment's, if it "
+                  "has one)" % (version, arch, host_arch(), arch), file=sys.stderr)
+            return None
+        build_ccache(version, root / "bin" / "ccache")
+    (root / "bin" / "ccache").chmod(0o755)
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(root / "bin" / "ccache", kept)
+    return version
+
+
+CCACHE_BUILD = r"""
+set -e
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends build-essential cmake curl ca-certificates xz-utils >/dev/null
+curl -sfL {releases}/v{v}/ccache-{v}.tar.xz | tar -xJ -C /tmp
+cmake -S /tmp/ccache-{v} -B /tmp/b -DCMAKE_BUILD_TYPE=Release -DSTATIC_LINK=ON -DDEPS=DOWNLOAD \
+      -DREDIS_STORAGE_BACKEND=OFF -DENABLE_TESTING=OFF -DENABLE_DOCUMENTATION=OFF >/dev/null
+cmake --build /tmp/b -j"$(nproc)" >/dev/null
+cp /tmp/b/ccache /out/ccache
+"""
+
+
+def build_ccache(version, dest):
+    print("nsight-tools: building a static ccache %s for this host" % version, file=sys.stderr)
+    with tempfile.TemporaryDirectory(prefix="nsight-tools-") as tmp:
+        proc = subprocess.run([PODMAN, "run", "--rm", "-v", "%s:/out" % tmp,
+                               "docker.io/library/ubuntu:24.04", "bash", "-c",
+                               CCACHE_BUILD.format(v=version, releases=CCACHE_RELEASES)])
+        if proc.returncode != 0 or not (Path(tmp) / "ccache").exists():
+            raise Failed("the static ccache build failed (see above)")
+        shutil.copy(Path(tmp) / "ccache", dest)
+
+
+# -- the bundles -------------------------------------------------------------------------
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def current():
+    return read_json(TOOLS / "current.json") or None
+
+
+def build(a):
+    arches = [x for item in a.arch for x in item.split(",") if x] or list(ARCHES)
+    for arch in arches:
+        if arch not in ARCHES:
+            raise Failed("--arch takes %s; got %r" % (", ".join(ARCHES), arch))
+    wanted = {tool: getattr(a, tool) for tool in PACKAGES if getattr(a, tool)}
+    if len(wanted) < len(PACKAGES):
+        wanted = {**agent_versions(), **wanted}
+    missing = [tool for tool in PACKAGES if tool not in wanted]
+    if missing:
+        raise Failed("cannot read %s's version from %s: run `make build`, or give %s"
+                     % (" and ".join(TITLES[t] for t in missing), AGENT_IMAGE,
+                        " ".join("--%s" % t for t in missing)))
+    key = "nsys-%s-ncu-%s-ccache-%s" % (wanted["nsys"], wanted["ncu"], a.ccache)
+    dest = TOOLS / key
+    # A built bundle is the same content: rebuilding it would only replace files under the
+    # jobs that mount it.
+    todo = [arch for arch in arches if a.force or not (dest / arch / "VERSION.json").exists()
+            or not (dest / ("%s.tar.gz" % arch)).exists()]
+    if not todo:
+        print("nsight-tools: %s is built for %s (--force rebuilds it)"
+              % (key, ", ".join(arches)), file=sys.stderr)
+        record_current(key, wanted, a.ccache, arches)
+        return
+    arches = todo
+    staged, ccache_versions = {}, {}
+    TOOLS.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="nsight-tools-", dir=str(TOOLS)) as tmp:
+        for arch in arches:
+            root = Path(tmp) / arch
+            root.mkdir(parents=True)
+            for tool in PACKAGES:
+                add_tool(tool, arch, wanted[tool], root)
+            ccache_versions[arch] = add_ccache(arch, a.ccache, root)
+            staged[arch] = root
+        dest.mkdir(parents=True, exist_ok=True)
+        for arch, root in staged.items():
+            (root / "VERSION.json").write_text(json.dumps(
+                {**wanted, "ccache": ccache_versions[arch], "arch": arch}) + "\n")
+            with tarfile.open(root.parent / ("%s.tar.gz" % arch), "w:gz") as tar:
+                tar.add(str(root), arcname=".")
+            # Swap the new tree in by rename, so a job never sees half of either.
+            old = Path(tmp) / ("%s.old" % arch)
+            if (dest / arch).exists():
+                os.replace(dest / arch, old)
+            os.replace(root, dest / arch)
+            os.replace(root.parent / ("%s.tar.gz" % arch), dest / ("%s.tar.gz" % arch))
+    record_current(key, wanted, a.ccache, arches)
+    print("nsight-tools: %s ready in %s" % (key, dest), file=sys.stderr)
+
+
+def record_current(key, versions, ccache, arches):
+    """Make `key` current, with every architecture built for it."""
+    previous = current() or {}
+    built = set(arches) | (set(previous.get("arches", [])) if previous.get("key") == key else set())
+    built |= {arch for arch in ARCHES if (TOOLS / key / arch / "VERSION.json").exists()}
+    record = {"key": key, **versions, "ccache": ccache, "arches": sorted(built)}
+    nsight_credential.write_atomic(TOOLS / "current.json",
+                                json.dumps(record, indent=2, sort_keys=True) + "\n", 0o644)
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="nsight-tools")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build")
+    b.add_argument("--nsys")
+    b.add_argument("--ncu")
+    b.add_argument("--ccache", default=CCACHE_VERSION)
+    b.add_argument("--arch", action="append", default=[])
+    b.add_argument("--force", action="store_true")
+    a = p.parse_args(argv)
+    try:
+        build(a)
+    except Failed as e:
+        print("nsight-tools: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

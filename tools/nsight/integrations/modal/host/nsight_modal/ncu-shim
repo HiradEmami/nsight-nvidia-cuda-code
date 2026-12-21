@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# The tools bundle's ncu in a Modal Sandbox: the pin installs this over bin/ncu (the real one is
+# bin/ncu-real, a symlink to its launcher). A Sandbox cannot lock the GPU's clocks, which is
+# ncu's default, so ncu runs with `--clock-control none` unless the caller names a
+# --clock-control. Every argument reaches ncu as given.
+real=$(readlink -f "$(dirname "$0")/ncu-real")
+for a in "$@"; do
+    case $a in --clock-control|--clock-control=*) exec "$real" "$@" ;; esac
+done
+exec "$real" --clock-control none "$@"
